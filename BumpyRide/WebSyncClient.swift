@@ -11,7 +11,24 @@ actor WebSyncClient {
     /// Production base URL.  The Cloud Run fallback URL from the integration guide
     /// is intentionally not wired up here — we'd add it via a build-flag-selectable
     /// `baseURL` if/when QA needs to switch environments.
-    static let defaultBaseURL = URL(string: "https://bumpyride.me")!
+    /// Production unless a Debug build is explicitly pointed elsewhere.
+    ///
+    /// The override exists so the pairing and sync flows can be exercised
+    /// end-to-end against a local server — including creating a real account,
+    /// which cannot responsibly be done against production. Set
+    /// `BUMPYRIDE_BASE_URL` in the scheme's environment, or via
+    /// `SIMCTL_CHILD_BUMPYRIDE_BASE_URL` when launching through `simctl`.
+    /// Compiled out of Release entirely, so a shipping build can only ever
+    /// talk to bumpyride.me.
+    static let defaultBaseURL: URL = {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["BUMPYRIDE_BASE_URL"],
+           let url = URL(string: raw), url.host != nil {
+            return url
+        }
+        #endif
+        return URL(string: "https://bumpyride.me")!
+    }()
 
     enum ClientError: Error, Equatable {
         case unauthorized            // 401
@@ -24,10 +41,33 @@ actor WebSyncClient {
     }
 
     /// Subset of `/api/me` we care about.  `name` may be null on the server side.
+    /// `/api/me`.  The server separates *sign-in identifier* from *email*:
+    /// an account can be reached by a username instead, in which case
+    /// `email` is **null** — bumpyride.me sends no email at all (password
+    /// reset is proved with a recovery or TOTP code), so an address is
+    /// optional at signup.  The server's own guidance is that a client
+    /// displaying a value should prefer `identifier`.
+    ///
+    /// Everything but `id` is optional, which covers both directions:
+    /// a username-only account sends no `email`, and a server older than
+    /// the split sends no `identifier`.  Declaring `email` non-optional
+    /// was a hard failure, not a cosmetic one — the decode threw, so
+    /// `getMe` failed, so `validateAndStore` failed, and a username-only
+    /// account could not pair at all.
     struct Me: Decodable, Equatable {
         let id: String
-        let email: String
+        let identifier: String?
+        let email: String?
+        let username: String?
         let name: String?
+
+        /// What to show the rider, and what the sync ledger keys on.
+        /// Mirrors the server's `identifierOf`: username first, because
+        /// that is the column it prefers, with `identifier` ahead of both
+        /// since the server computes it for exactly this purpose.
+        var displayIdentifier: String {
+            identifier ?? username ?? email ?? ""
+        }
     }
 
     private let baseURL: URL

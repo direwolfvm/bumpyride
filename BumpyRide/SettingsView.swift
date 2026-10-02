@@ -346,8 +346,8 @@ struct SettingsView: View {
             }
             return "Sign in to sync"
         case .idle:
-            if let email = webAccount.connectedEmail {
-                return email
+            if let identifier = webAccount.connectedIdentifier {
+                return identifier
             }
             return "bumpyride.me"
         }

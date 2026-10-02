@@ -6,12 +6,13 @@ import Security
 /// Layout:
 ///   `kSecClass`          → `kSecClassGenericPassword`
 ///   `kSecAttrService`    → `"me.bumpyride.web"` (per `IOS_INTEGRATION.md`)
-///   `kSecAttrAccount`    → the user's email (returned by `/api/me`)
+///   `kSecAttrAccount`    → the account's sign-in identifier (`/api/me`),
+///                          which may be a username rather than an email
 ///   `kSecValueData`      → the raw token bytes (UTF-8 of the `br_…` string)
 ///   `kSecAttrAccessible` → `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
 ///
-/// Using the email as the account attribute means the Keychain item self-describes
-/// who it belongs to; loading returns the email alongside the token so we can show
+/// Using the identifier as the account attribute means the Keychain item
+/// self-describes who it belongs to; loading returns it alongside the token so we show
 /// "Connected as …" without a second round trip.  Only one connection is supported
 /// at a time — saving replaces any previously stored item under the same service.
 /// `nonisolated`-by-method: SecItem* operations are thread-safe and we want
@@ -28,7 +29,7 @@ final class TokenStorage {
 
     struct Stored: Equatable, Sendable {
         let token: String
-        let email: String
+        let identifier: String
     }
 
     enum StorageError: Error {
@@ -36,9 +37,9 @@ final class TokenStorage {
         case malformed
     }
 
-    /// Persist a token associated with the given email, atomically replacing any
+    /// Persist a token associated with the given identifier, atomically replacing any
     /// existing connection for this service.
-    nonisolated func save(token: String, email: String) throws {
+    nonisolated func save(token: String, identifier: String) throws {
         // Remove any existing item under this service, regardless of account.
         let deleteQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -49,7 +50,7 @@ final class TokenStorage {
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: email,
+            kSecAttrAccount as String: identifier,
             kSecValueData as String: Data(token.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
@@ -73,10 +74,10 @@ final class TokenStorage {
         guard status == errSecSuccess,
               let dict = result as? [String: Any],
               let data = dict[kSecValueData as String] as? Data,
-              let email = dict[kSecAttrAccount as String] as? String,
+              let identifier = dict[kSecAttrAccount as String] as? String,
               let token = String(data: data, encoding: .utf8)
         else { return nil }
-        return Stored(token: token, email: email)
+        return Stored(token: token, identifier: identifier)
     }
 
     /// Remove the stored token (if any).  Safe to call when nothing is saved.

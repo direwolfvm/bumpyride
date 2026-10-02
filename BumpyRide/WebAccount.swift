@@ -21,7 +21,7 @@ final class WebAccount {
     enum State: Equatable {
         case notConnected
         case connecting
-        case connected(email: String)
+        case connected(identifier: String)
         case error(message: String)
     }
 
@@ -40,7 +40,7 @@ final class WebAccount {
         self.client = client
         self.storage = storage
         if let stored = storage.load() {
-            self.state = .connected(email: stored.email)
+            self.state = .connected(identifier: stored.identifier)
         } else {
             self.state = .notConnected
         }
@@ -51,8 +51,11 @@ final class WebAccount {
         return false
     }
 
-    var connectedEmail: String? {
-        if case let .connected(email) = state { return email }
+    /// The account's sign-in identifier — a username or an email address.
+    /// Display-only, plus the key the sync ledger uses to notice a genuine
+    /// account switch.
+    var connectedIdentifier: String? {
+        if case let .connected(identifier) = state { return identifier }
         return nil
     }
 
@@ -351,8 +354,8 @@ final class WebAccount {
     private func validateAndStore(token: String) async {
         do {
             let me = try await client.getMe(token: token)
-            try storage.save(token: token, email: me.email)
-            state = .connected(email: me.email)
+            try storage.save(token: token, identifier: me.displayIdentifier)
+            state = .connected(identifier: me.displayIdentifier)
         } catch WebSyncClient.ClientError.unauthorized {
             state = .error(message: "That token isn't valid. Try signing in again, or copy a fresh one from bumpyride.me/settings/tokens.")
         } catch WebSyncClient.ClientError.transport {

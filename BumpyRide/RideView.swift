@@ -249,6 +249,10 @@ struct RideView: View {
     // toggling would have fought the "On the Ride tab" / "Whenever
     // open" policies).
 
+    /// Mirrors ContentView's `hasSeenIntro`; read here only to keep the
+    /// location prompt from firing underneath the intro sheet.
+    @AppStorage("hasSeenIntro") private var hasSeenIntro: Bool = false
+
     var body: some View {
         NavigationStack {
             rootContent
@@ -257,7 +261,20 @@ struct RideView: View {
                     recorder: recorder,
                     loadedId: appState.loadedRide?.id,
                     onAppearAction: {
-                        recorder.requestPermissions()
+                        // Not while the first-launch intro is still up.  The
+                        // Ride tab is the default tab, so on a fresh install
+                        // this `onAppear` fires underneath `IntroView` and
+                        // drops a location dialog on top of the welcome page,
+                        // before the rider has read a word — and before the
+                        // account step they are supposed to be deciding on.
+                        // IntroView says in as many words that onboarding
+                        // spends no system prompt; this is what made that
+                        // false.  Skipping it here costs nothing: `start()`
+                        // requests authorization itself when the status is
+                        // still undetermined, so the prompt simply arrives on
+                        // the first Start Ride tap, which is where the copy
+                        // has always claimed it arrives.
+                        if hasSeenIntro { recorder.requestPermissions() }
                     },
                     onStateChange: { _ in },
                     onLoadedChange: { scrubIndex = 0; windowStart = 0; windowEnd = 1 },

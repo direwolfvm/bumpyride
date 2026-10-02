@@ -87,9 +87,13 @@ struct LiveRouteMapView: UIViewRepresentable {
         map.showsScale = true
         context.coordinator.mapView = map
         // Follow the rider only while recording; otherwise no dot and no
-        // tracking, so MapKit's own location manager never starts.
-        map.showsUserLocation = !rideIsOver
-        if !rideIsOver {
+        // tracking, so MapKit's own location manager never starts.  Also
+        // held off entirely until the location prompt has been answered —
+        // see `LocationAuthorization`, which explains why MapKit must not be
+        // the thing that asks.
+        let showDot = !rideIsOver && LocationAuthorization.isDecided
+        map.showsUserLocation = showDot
+        if showDot {
             map.setUserTrackingMode(effectiveTrackingMode, animated: false)
         }
         context.coordinator.headingUp = headingUp
@@ -205,6 +209,12 @@ struct LiveRouteMapView: UIViewRepresentable {
                 map.showsUserLocation = true
                 map.setUserTrackingMode(effectiveTrackingMode, animated: false)
             }
+        } else if !rideIsOver, !map.showsUserLocation, LocationAuthorization.isDecided {
+            // The rider answered the location prompt after this map was
+            // built (the usual path: granted on the first Start Ride tap).
+            // Settle the dot to the state makeUIView would have given it.
+            map.showsUserLocation = true
+            map.setUserTrackingMode(effectiveTrackingMode, animated: false)
         }
 
         // --- Orientation toggle (live only; a finished ride stays north-up
@@ -231,8 +241,17 @@ struct LiveRouteMapView: UIViewRepresentable {
     }
 
     /// Heading-up only while it is allowed; otherwise plain follow.
+    ///
+    /// `.none` until the rider has answered the location prompt: *any* follow
+    /// mode starts MapKit's own `CLLocationManager` (`startUpdatingLocation`),
+    /// and with authorization still undetermined MapKit is then the thing that
+    /// raises the system prompt.  On a fresh install that lands it on top of
+    /// `IntroView`.  Gating here rather than at each call site because the
+    /// orientation-toggle and recenter paths set the mode too, and any one of
+    /// them is enough to start the manager.
     private var effectiveTrackingMode: MKUserTrackingMode {
-        (headingUp && headingTrackingAllowed) ? .followWithHeading : .follow
+        guard LocationAuthorization.isDecided else { return .none }
+        return (headingUp && headingTrackingAllowed) ? .followWithHeading : .follow
     }
 
     /// Frame every route polyline with a little breathing room.  No-op for

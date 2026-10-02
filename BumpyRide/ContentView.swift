@@ -265,7 +265,7 @@ struct ContentView: View {
             // the intro again, and showingIntro tears down this sheet.  We do
             // not set hasSeenIntro on .onDismiss because the sheet is
             // interactive-dismiss-disabled; the only way out is the button.
-            IntroView {
+            IntroView(account: webAccount) {
                 hasSeenIntro = true
                 showingIntro = false
             }
@@ -458,7 +458,7 @@ struct ContentView: View {
             syncCoordinator.backfillOnWiFiOnly = { settings.backfillOnWiFiOnly }
             syncLedger.prune(keeping: Set(store.rides.map(\.id)))
             if webAccount.isConnected {
-                if let email = webAccount.connectedEmail { syncLedger.setOwner(email) }
+                if let id = webAccount.connectedIdentifier { syncLedger.setOwner(id) }
                 syncCoordinator.backfillAll(rideIds: store.rides.map(\.id))
             }
             // Drain anything queued from prior sessions / paired devices.
@@ -503,7 +503,7 @@ struct ContentView: View {
             // upserts are idempotent on Ride.id, so this is safe to call every time
             // and a no-op for rides already in the queue or already synced earlier.
             if isConnected {
-                if let email = webAccount.connectedEmail { syncLedger.setOwner(email) }
+                if let id = webAccount.connectedIdentifier { syncLedger.setOwner(id) }
                 syncCoordinator.backfillAll(rideIds: store.rides.map(\.id))
                 syncCoordinator.kick()
                 Task { await pullThenPushCalibration() }

@@ -45,8 +45,8 @@ struct WebAccountView: View {
     var body: some View {
         Form {
             switch account.state {
-            case .connected(let email):
-                connectedSection(email: email)
+            case .connected(let identifier):
+                connectedSection(identifier: identifier)
                 publicBumpMapSection
                 // v1.7 K12: scoreSection moved out of here into a
                 // top-right trophy button on the Saved Rides tab
@@ -55,7 +55,7 @@ struct WebAccountView: View {
                 // levels deep in Settings.
                 syncSection
                 restoreSection
-                dangerZoneSection(email: email)
+                dangerZoneSection(identifier: identifier)
             case .notConnected, .connecting, .error:
                 signInSection
                 manualTokenSection
@@ -75,7 +75,7 @@ struct WebAccountView: View {
         }
         .sheet(isPresented: $showingDeleteAccountSheet) {
             DeleteAccountSheet(
-                accountEmail: account.connectedEmail ?? "",
+                accountIdentifier: account.connectedIdentifier ?? "",
                 isSharing: publicMapSharing,
                 onConfirm: { keep, confirmEmail in
                     await performDeleteAccount(keepPublicContributions: keep, confirmEmail: confirmEmail)
@@ -85,10 +85,10 @@ struct WebAccountView: View {
         .sheet(isPresented: $showingRestoreRidesSheet) {
             RestoreRidesSheet(account: account, store: store)
         }
-        // `id:` re-runs the task whenever the connected email changes (nil ⇄ email
-        // and email-to-email), covering both first-load and post-pair refresh
+        // `id:` re-runs the task whenever the connected identifier changes
+        // (nil ⇄ set, and account-to-account), covering first-load and post-pair refresh
         // without a separate .onChange.
-        .task(id: account.connectedEmail) {
+        .task(id: account.connectedIdentifier) {
             await refreshPublicMapSharing()
         }
     }
@@ -171,13 +171,13 @@ struct WebAccountView: View {
 
     // MARK: - Connected
 
-    private func connectedSection(email: String) -> some View {
+    private func connectedSection(identifier: String) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Connected as")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(email)
+                Text(identifier)
                     .font(.body.weight(.semibold))
             }
             .padding(.vertical, 2)
@@ -549,7 +549,7 @@ struct WebAccountView: View {
     /// Zone — two buttons, each opening a confirmation sheet.  Email shown
     /// to the user in the section footer makes the "what account is this?"
     /// question unambiguous before they tap anything red.
-    private func dangerZoneSection(email: String) -> some View {
+    private func dangerZoneSection(identifier: String) -> some View {
         Section {
             Button(role: .destructive) {
                 showingClearDataSheet = true
@@ -564,7 +564,7 @@ struct WebAccountView: View {
         } header: {
             Text("Danger zone")
         } footer: {
-            Text("Operating on **\(email)**. Both actions also delete every ride saved on this device, including any in iCloud Drive.")
+            Text("Operating on **\(identifier)**. Both actions also delete every ride saved on this device, including any in iCloud Drive.")
         }
     }
 
@@ -799,7 +799,7 @@ private struct ClearDataSheet: View {
             // For delete-account this is most commonly a confirmEmail
             // mismatch.  Surface that specifically since it's the
             // user-fixable failure mode they're most likely to hit.
-            return "The server didn't accept that request — check that your email matches and try again."
+            return "The server didn't accept that request — check that what you typed matches your account and try again."
         case .conflict: return "The server reported a conflict. Try again later."
         case .editConflict:
             // v2.0 R1: shouldn't surface here (edit conflicts are
@@ -816,10 +816,10 @@ private struct ClearDataSheet: View {
 // MARK: - Delete Account sheet
 
 /// Confirmation sheet for "Delete account."  Same three-phase structure as
-/// `ClearDataSheet`, with an extra email-retype field gating the Confirm
+/// `ClearDataSheet`, with an extra identifier-retype field gating the Confirm
 /// button (matching the web's stray-click guard).
 private struct DeleteAccountSheet: View {
-    let accountEmail: String
+    let accountIdentifier: String
     let isSharing: Bool
     let onConfirm: (_ keepPublicContributions: Bool, _ confirmEmail: String) async -> Result<WebSyncClient.DataDeletionResult, WebSyncClient.ClientError>
 
@@ -829,9 +829,9 @@ private struct DeleteAccountSheet: View {
     @State private var confirmEmailInput: String = ""
     @State private var phase: ClearDataSheet.Phase = .confirming
 
-    private var emailMatches: Bool {
+    private var identifierMatches: Bool {
         confirmEmailInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare(accountEmail) == .orderedSame
+            .caseInsensitiveCompare(accountIdentifier) == .orderedSame
     }
 
     var body: some View {
@@ -884,15 +884,17 @@ private struct DeleteAccountSheet: View {
             }
         }
         Section {
-            TextField("Type your email to confirm", text: $confirmEmailInput)
+            // Plain keyboard, not .emailAddress: the account may sign in
+            // with a username, and an "@"-forward keyboard would be wrong
+            // for most of those.
+            TextField("Type your username or email to confirm", text: $confirmEmailInput)
                 .textInputAutocapitalization(.never)
-                .keyboardType(.emailAddress)
                 .autocorrectionDisabled()
                 .font(.callout.monospaced())
         } header: {
-            Text("Confirm email")
+            Text("Confirm account")
         } footer: {
-            Text("Type **\(accountEmail)** to enable the Delete button.")
+            Text("Type **\(accountIdentifier)** to enable the Delete button.")
         }
         Section {
             Button(role: .destructive) {
@@ -901,7 +903,7 @@ private struct DeleteAccountSheet: View {
                 Text("Delete my account")
                     .frame(maxWidth: .infinity)
             }
-            .disabled(!emailMatches)
+            .disabled(!identifierMatches)
         }
     }
 

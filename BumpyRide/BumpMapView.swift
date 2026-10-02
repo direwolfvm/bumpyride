@@ -38,7 +38,9 @@ struct BumpMapView: UIViewRepresentable {
         let config = MKStandardMapConfiguration(emphasisStyle: .muted)
         config.pointOfInterestFilter = .excludingAll
         map.preferredConfiguration = config
-        map.showsUserLocation = true
+        // Off until the location prompt has been answered, so MapKit
+        // doesn't raise it over the intro — see `LocationAuthorization`.
+        map.showsUserLocation = LocationAuthorization.isDecided
         map.showsCompass = true
         map.showsScale = true
 
@@ -50,6 +52,11 @@ struct BumpMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
+        // The rider may have answered the location prompt since this map was
+        // built (it starts suppressed — see `LocationAuthorization`).
+        if !map.showsUserLocation, LocationAuthorization.isDecided {
+            map.showsUserLocation = true
+        }
         // Four triggers for rebuilding the overlay:
         // 1. Mode changed (Bumps ↔ Brakes ↔ CloseCalls) — different
         //    overlay class entirely, so we have to swap.
