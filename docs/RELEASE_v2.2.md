@@ -2,6 +2,15 @@
 
 Build **33**. MARKETING_VERSION `2.2`.
 
+**Build 32 never shipped.** 2.1 went to the App Store as build 31; the
+U13 background-backfill work was committed as build 32 and then overtaken
+by this release. So U13 reaches users for the first time here, and 2.2's
+What's New carries the line about backups continuing while the app is
+closed — the *shipped* 2.1 notes stop at "waits for Wi-Fi by default",
+which was accurate for build 31. `docs/RELEASE_v2.1.md` describes build
+32 and so does not match what users received; left as-is rather than
+rewritten, since it is the engineering record of that work.
+
 A feature release with a privacy thread running through it. The
 account offer moves out of Settings and into first launch, the
 public-map privacy threshold becomes a choice the rider can see at
@@ -50,6 +59,11 @@ PERMISSIONS
 • The app no longer asks for your location the moment you first
   open it. It asks when you tap Start Ride, which is when it
   actually needs it.
+
+SYNC
+• Backing up your older rides now keeps going while the app is
+  closed, so a long backlog finishes on its own instead of only
+  moving while you have the app open.
 ```
 
 ---
