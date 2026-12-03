@@ -157,14 +157,14 @@ struct SavedRidesView: View {
                     Image(systemName: "trophy.fill")
                         .font(.caption2)
                         .foregroundStyle(.yellow)
-                    Text(ScoreView.formattedPoints(data.totalPoints))
+                    Text(ScoreView.formattedPoints(data.earnedPoints))
                         .font(.caption.monospacedDigit().weight(.semibold))
                 }
                 Text("pts")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            .accessibilityLabel("\(data.totalPoints) points")
+            .accessibilityLabel("\(data.earnedPoints) points")
         }
     }
 

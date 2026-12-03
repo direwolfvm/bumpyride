@@ -25,6 +25,7 @@ struct AchievementsView: View {
         ("exploration", "Exploration"),
         ("surface", "Surface"),
         ("safety", "Safety"),
+        ("weather", "Weather"),
         ("milestone", "Milestones"),
     ]
 
@@ -215,6 +216,7 @@ struct AchievementsView: View {
         case "exploration": return "map.fill"
         case "surface": return "waveform.path"
         case "safety": return "shield.fill"
+        case "weather": return "cloud.sun.fill"
         case "milestone": return "flag.checkered"
         default: return "rosette"
         }

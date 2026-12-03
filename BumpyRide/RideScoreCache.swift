@@ -44,6 +44,7 @@ final class RideScoreCache {
 
     init(account: WebAccount) {
         self.account = account
+        try? FileManager.default.removeItem(at: Self.legacyCacheURL)
         // Warm from disk so the rides list shows scores immediately on
         // relaunch.  Only `.loaded` entries are persisted — see `persist`.
         if let data = try? Data(contentsOf: Self.cacheURL),
@@ -59,7 +60,18 @@ final class RideScoreCache {
     /// Caches/ (never iCloud).  Scores are recomputed server-side, so this
     /// is a warm-start cache, not a source of truth; deleting it costs one
     /// refetch per ride.
+    ///
+    /// v2.3 S1: versioned filename.  A loaded entry is never refetched, so
+    /// entries saved before reports and home turf were decoded would have
+    /// kept their old, too-low totals indefinitely.  A new name drops them
+    /// all at once — one refetch per ride as it comes into view.
     nonisolated private static var cacheURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ride-scores-v2.json")
+    }
+
+    /// The pre-v2.3 file, removed on first launch so it doesn't linger.
+    nonisolated private static var legacyCacheURL: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ride-scores.json")
     }

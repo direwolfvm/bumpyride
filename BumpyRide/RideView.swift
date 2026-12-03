@@ -1498,7 +1498,7 @@ struct RideView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text("\(data.totalPoints)")
+                        Text("\(data.earnedPoints)")
                             .font(.callout.monospacedDigit().weight(.bold))
                             .foregroundStyle(.primary)
                         // v1.7 H4: disclosure chevron.  Rotates 180°
@@ -1513,7 +1513,7 @@ struct RideView: View {
                 .buttonStyle(.plain)
 
                 if scoreBreakdownExpanded {
-                    breakdownDetails(for: data.breakdown)
+                    breakdownDetails(for: data)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
@@ -1537,7 +1537,8 @@ struct RideView: View {
     /// field is decoded as nil and we drop the row rather than showing
     /// a misleading "0 cells" line.
     @ViewBuilder
-    private func breakdownDetails(for breakdown: WebSyncClient.ScoreBreakdown) -> some View {
+    private func breakdownDetails(for data: WebSyncClient.RideScoreData) -> some View {
+        let breakdown = data.breakdown
         VStack(spacing: 4) {
             Divider()
                 .padding(.top, 8)
@@ -1559,16 +1560,35 @@ struct RideView: View {
                     count: staleRefresh
                 )
             }
+            // v2.3 S1: home turf, nil-guarded like Refreshed.
+            if let homeTurf3 = breakdown.homeTurf3 {
+                breakdownLine(label: "Home turf", multiplier: 3, count: homeTurf3)
+            }
+            if let homeTurf2 = breakdown.homeTurf2 {
+                breakdownLine(label: "Home turf", multiplier: 2, count: homeTurf2)
+            }
             breakdownLine(
                 label: "Revisited",
                 multiplier: 1,
                 count: breakdown.repeats
             )
+            // Reports aren't cells; shown from the server's total so the
+            // lines always add up to "Points earned" above.
+            if let reportPoints = data.reportPoints, let reportCount = data.reportCount, reportCount > 0 {
+                breakdownLine(
+                    label: "Reports",
+                    multiplier: reportPoints / reportCount,
+                    count: reportCount,
+                    unit: "report",
+                    total: reportPoints
+                )
+            }
         }
     }
 
-    private func breakdownLine(label: String, multiplier: Int, count: Int) -> some View {
-        let points = count * multiplier
+    private func breakdownLine(label: String, multiplier: Int, count: Int,
+                               unit: String = "cell", total: Int? = nil) -> some View {
+        let points = total ?? count * multiplier
         return HStack(spacing: 6) {
             Text(label)
                 .font(.caption2)
@@ -1577,7 +1597,7 @@ struct RideView: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.tertiary)
             Spacer()
-            Text("\(count) cell\(count == 1 ? "" : "s")")
+            Text("\(count) \(unit)\(count == 1 ? "" : "s")")
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.tertiary)
             Text("\(points)")

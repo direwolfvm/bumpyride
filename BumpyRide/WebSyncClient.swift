@@ -155,7 +155,13 @@ actor WebSyncClient {
         /// v2.0 N1 (ACHIEVEMENTS_IOS_HANDOFF): points from achievements
         /// only.  Optional — old servers omit it.
         let achievementPoints: Int?
-        /// v2.0 N1: `totalPoints + achievementPoints`.  This is what the
+        /// v2.3 S1: scored close calls + logged events (25 pts each on the
+        /// server today), part of `combinedPoints` since migration 0025.
+        /// Optional — older servers omit both.
+        let reportPoints: Int?
+        let reportCount: Int?
+        /// v2.0 N1: `totalPoints + achievementPoints` (+ `reportPoints`
+        /// since v2.3 S1 / migration 0025).  This is what the
         /// server computes `level` from now, so the score screen's big
         /// number and "X to next" math should use it (falling back to
         /// `totalPoints` on old servers).
@@ -193,6 +199,13 @@ actor WebSyncClient {
         /// deployments don't return it, so it's optional and defaults to
         /// 0 at the call site.
         let staleRefresh: Int?
+        /// v2.3 S1: home turf — a repeat visit to a cell this rider has
+        /// recorded on 50+ earlier days (3 pts) or 25+ (2 pts).  These are
+        /// rows that used to arrive as 1-pt repeats, so a commuter's
+        /// Repeat count shrinks as they appear.  Optional: absent before
+        /// migration 0025, and the rows are then hidden, not shown as 0.
+        let homeTurf3: Int?
+        let homeTurf2: Int?
         /// Count of subsequent visits to cells this user already mapped
         /// within the freshness window.  Each contributes 1 point.
         let repeats: Int
@@ -201,6 +214,8 @@ actor WebSyncClient {
             case firstEver
             case firstForYou
             case staleRefresh
+            case homeTurf3
+            case homeTurf2
             case repeats = "repeat"
         }
     }
@@ -230,9 +245,20 @@ actor WebSyncClient {
     /// 404) without throwing.  All counts are zero when `eligible: false`.
     struct RideScoreData: Codable, Equatable, Sendable {
         let rideId: UUID
+        /// Cell points only, which the breakdown sums to.  Not what to show
+        /// as "points earned" — use `earnedPoints`.
         let totalPoints: Int
         let breakdown: ScoreBreakdown
+        /// v2.3 S1: this ride's scored close calls + logged events.
+        let reportPoints: Int?
+        let reportCount: Int?
         let eligible: Bool
+
+        /// Everything this ride earned: cells plus reports.  Since
+        /// migration 0025 the server's `totalPoints` is cells only, so
+        /// showing it meant a ride with two scored close calls read 50
+        /// points too low.
+        var earnedPoints: Int { totalPoints + (reportPoints ?? 0) }
     }
 
     /// Lightweight metadata for one ride from `/api/sync/rides`.  Used by
