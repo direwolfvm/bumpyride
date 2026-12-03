@@ -4,7 +4,8 @@ import OSLog
 import CryptoKit
 
 /// On-disk persistence for saved rides: one ISO-8601 JSON file per ride at
-/// `<directoryURL>/<UUID>.json`.  The directory is supplied at init time by
+/// `<directoryURL>/<UUID>.json`, or `<UUID>.json.xz` once it is more than
+/// two weeks old (v2.3 C1 — see "Compressed storage" below).  The directory is supplied at init time by
 /// `CloudStorage`, which picks iCloud Documents when available and falls back
 /// to the local app sandbox's `Documents/Rides/` otherwise.  RideStore itself
 /// is storage-mode-agnostic — it sees a URL and writes to it.
@@ -183,8 +184,18 @@ final class RideStore {
         var cache: [UUID: SummaryCacheEntry] = [:]
         var decodedCount = 0
 
-        for url in files where url.pathExtension == "json" {
-            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
+        // v2.3 C1: a ride is `<id>.json` or `<id>.json.xz`.  If both are
+        // present (a compression pass interrupted mid-swap, or an edit
+        // landing on a compressed ride) the plain file wins — every write
+        // produces plain JSON, so it is the newer.  One entry per id either
+        // way: listing both would show the ride twice.
+        var chosen: [UUID: URL] = [:]
+        for url in files {
+            guard let id = rideID(fromFileName: url.lastPathComponent) else { continue }
+            if let prior = chosen[id], !prior.lastPathComponent.hasSuffix(packedSuffix) { continue }
+            chosen[id] = url
+        }
+        for (id, url) in chosen {
             let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let size = values?.fileSize ?? -1
             let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? -1
@@ -196,7 +207,7 @@ final class RideStore {
                 cache[id] = hit
                 continue
             }
-            guard let data = try? Data(contentsOf: url),
+            guard let data = readRideData(at: url),
                   let ride = try? decoder.decode(Ride.self, from: data) else { continue }
             let summary = ride.summary
             summaries.append(summary)
@@ -246,8 +257,7 @@ final class RideStore {
     nonisolated private static func loadFullRide(id: UUID, in dir: URL) -> Ride? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let url = dir.appendingPathComponent("\(id.uuidString).json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = readRideData(at: fileURL(for: id, in: dir)) else { return nil }
         return try? decoder.decode(Ride.self, from: data)
     }
 
@@ -338,7 +348,7 @@ final class RideStore {
             var out: [(id: UUID, hash: String)] = []
             var fresh: [UUID: HashCacheEntry] = [:]
             for id in ids {
-                let url = dir.appendingPathComponent("\(id.uuidString).json")
+                let url = Self.fileURL(for: id, in: dir)
                 let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
                 let size = values?.fileSize ?? -1
                 let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? -1
@@ -370,10 +380,11 @@ final class RideStore {
     // MARK: - Mutations
 
     func save(_ ride: Ride) {
-        let url = directoryURL.appendingPathComponent("\(ride.id.uuidString).json")
+        let url = Self.plainURL(ride.id, in: directoryURL)
         do {
             let data = try encoder.encode(ride)
             try coordinatedWrite(data, to: url)
+            retirePackedCopy(of: ride.id)
             upsertSummary(for: ride, at: url)
             cacheFullRide(ride)
             onRideSaved?(ride)
@@ -413,8 +424,8 @@ final class RideStore {
     }
 
     func delete(id: UUID) {
-        let url = directoryURL.appendingPathComponent("\(id.uuidString).json")
-        coordinatedRemove(at: url)
+        coordinatedRemove(at: Self.plainURL(id, in: directoryURL))
+        coordinatedRemove(at: Self.packedURL(id, in: directoryURL))
         rides.removeAll { $0.id == id }
         summaryCache.removeValue(forKey: id)
         hashCache.removeValue(forKey: id)
@@ -439,8 +450,8 @@ final class RideStore {
     func removeAll() {
         let snapshot = rides.map(\.id)
         for id in snapshot {
-            let url = directoryURL.appendingPathComponent("\(id.uuidString).json")
-            coordinatedRemove(at: url)
+            coordinatedRemove(at: Self.plainURL(id, in: directoryURL))
+            coordinatedRemove(at: Self.packedURL(id, in: directoryURL))
         }
         rides = []
         summaryCache = [:]
@@ -497,10 +508,11 @@ final class RideStore {
     /// Shared quiet-persist: write the file and refresh summary +
     /// caches WITHOUT firing onRideSaved.
     private func persistQuietly(_ ride: Ride) -> Bool {
-        let url = directoryURL.appendingPathComponent("\(ride.id.uuidString).json")
+        let url = Self.plainURL(ride.id, in: directoryURL)
         do {
             let data = try encoder.encode(ride)
             try coordinatedWrite(data, to: url)
+            retirePackedCopy(of: ride.id)
             upsertSummary(for: ride, at: url)
             cacheFullRide(ride)
             return true
@@ -531,6 +543,10 @@ final class RideStore {
     /// error thrown from inside the closure is captured separately and
     /// re-thrown.
     private func coordinatedWrite(_ data: Data, to url: URL) throws {
+        try Self.coordinatedWrite(data, to: url)
+    }
+
+    nonisolated private static func coordinatedWrite(_ data: Data, to url: URL) throws {
         let coordinator = NSFileCoordinator()
         var coordinationError: NSError?
         var writeError: Error?
@@ -549,10 +565,159 @@ final class RideStore {
     /// are swallowed because the prior behavior was `try?` and the worst case
     /// (file leaks on disk) is recoverable.
     private func coordinatedRemove(at url: URL) {
+        Self.coordinatedRemove(at: url)
+    }
+
+    nonisolated private static func coordinatedRemove(at url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         let coordinator = NSFileCoordinator()
         var coordinationError: NSError?
         coordinator.coordinate(writingItemAt: url, options: [.forDeleting], error: &coordinationError) { deleteURL in
             try? FileManager.default.removeItem(at: deleteURL)
         }
+    }
+
+    // MARK: - Compressed storage (v2.3 C1)
+
+    /// Old rides are stored LZMA-compressed as `<id>.json.xz`.
+    ///
+    /// Why it is worth doing: 92% of a ride file is `RidePoint.accelWindow`,
+    /// a 5 s window of 50 Hz samples stored at every ~1 Hz point — so each
+    /// sample is written about five times (consecutive windows share 200 of
+    /// 250 values).  LZMA finds that repetition: measured 10.4x on the
+    /// largest ride and 10.3x on a median one, with 63 ms to decompress a
+    /// 20 MB ride.  Lossless; nothing about the ride changes.
+    ///
+    /// Why it is safe for sync: uploads and content hashes are computed
+    /// from the *decoded* `Ride` re-encoded with `wireEncoder()`, never
+    /// from file bytes.  A compressed file decodes to the identical ride,
+    /// so its hash is identical and nothing re-uploads.
+    ///
+    /// Why `.xz`: Apple's `.lzma` output is a standard xz stream, so the
+    /// name is honest and any tool can read it (`xz -d`, Python's `lzma`)
+    /// — the scooter-report scripts read ride files directly.
+    nonisolated static let packedSuffix = ".json.xz"
+
+    nonisolated private static func plainURL(_ id: UUID, in dir: URL) -> URL {
+        dir.appendingPathComponent("\(id.uuidString).json")
+    }
+
+    nonisolated private static func packedURL(_ id: UUID, in dir: URL) -> URL {
+        dir.appendingPathComponent("\(id.uuidString)\(packedSuffix)")
+    }
+
+    /// The file currently holding this ride.  Plain wins when both exist
+    /// (see `loadSummaries`).  Falls back to the plain path when neither
+    /// does, so callers keep their existing "file is gone" handling.
+    nonisolated private static func fileURL(for id: UUID, in dir: URL) -> URL {
+        let plain = plainURL(id, in: dir)
+        if FileManager.default.fileExists(atPath: plain.path) { return plain }
+        let packed = packedURL(id, in: dir)
+        return FileManager.default.fileExists(atPath: packed.path) ? packed : plain
+    }
+
+    nonisolated private static func rideID(fromFileName name: String) -> UUID? {
+        for suffix in [packedSuffix, ".json"] where name.hasSuffix(suffix) {
+            return UUID(uuidString: String(name.dropLast(suffix.count)))
+        }
+        return nil
+    }
+
+    /// The one place ride bytes come off disk.  Every reader goes through
+    /// here so none of them can mistake a compressed file for JSON.
+    nonisolated private static func readRideData(at url: URL) -> Data? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard url.lastPathComponent.hasSuffix(packedSuffix) else { return data }
+        return try? (data as NSData).decompressed(using: .lzma) as Data
+    }
+
+    /// After a write: the plain file is now the truth, so a compressed
+    /// copy is stale.  Left in place it would be harmless (plain wins) but
+    /// would waste the space this feature exists to save.
+    private func retirePackedCopy(of id: UUID) {
+        Self.coordinatedRemove(at: Self.packedURL(id, in: directoryURL))
+    }
+
+    /// Compress rides older than `age`, at most `limit` per call, and
+    /// return how many were converted.  Runs at background priority and
+    /// does nothing in Low Power Mode or on a warm phone — this whole app
+    /// spent v2.1 earning its battery numbers back, and a one-time
+    /// migration of ~1.5 GB through LZMA is real CPU.  The backlog
+    /// therefore clears over several launches; after that each launch
+    /// typically finds a ride or two that just turned 14 days old.
+    ///
+    /// Recent rides stay plain because saving happens on the main actor
+    /// and LZMA costs up to ~1.5 s on a long ride.  An edit to a
+    /// compressed ride writes plain again; a later pass recompresses it.
+    @discardableResult
+    func compressOldRides(olderThan age: TimeInterval = 14 * 86_400, limit: Int = 25) async -> Int {
+        let info = ProcessInfo.processInfo
+        guard !info.isLowPowerModeEnabled, info.thermalState == .nominal || info.thermalState == .fair else {
+            Self.log.info("compress: skipped (low power or thermal)")
+            return 0
+        }
+        let cutoff = Date().addingTimeInterval(-age)
+        let candidates = rides.filter { $0.startedAt < cutoff }.map(\.id)
+        let dir = directoryURL
+        struct Sig: Sendable { let size: Int; let mtime: TimeInterval }
+        struct Converted: Sendable { let id: UUID; let old: Sig; let new: Sig; let before: Int; let after: Int }
+
+        let done: [Converted] = await Task.detached(priority: .background) { () -> [Converted] in
+            func sig(_ url: URL) -> Sig? {
+                guard let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+                      let size = v.fileSize, let m = v.contentModificationDate else { return nil }
+                return Sig(size: size, mtime: m.timeIntervalSince1970)
+            }
+            var out: [Converted] = []
+            for id in candidates where out.count < limit {
+                if Task.isCancelled { break }
+                autoreleasepool {
+                    let plain = Self.plainURL(id, in: dir), packed = Self.packedURL(id, in: dir)
+                    // Only rides present locally as plain JSON.  A file iCloud
+                    // has evicted is not listed as `.json`, so this never
+                    // triggers a download.
+                    guard let before = sig(plain), let data = try? Data(contentsOf: plain),
+                          let squeezed = try? (data as NSData).compressed(using: .lzma) as Data,
+                          // Never swap a file we cannot read back byte-for-byte.
+                          let check = try? (squeezed as NSData).decompressed(using: .lzma) as Data,
+                          check == data
+                    else { return }
+                    do { try Self.coordinatedWrite(squeezed, to: packed) } catch { return }
+                    // Delete the plain file only if it is still exactly what we
+                    // compressed.  If an edit (here, or on another device via
+                    // iCloud) landed meanwhile, keep it: plain wins on read, and
+                    // the stale .xz is recompressed or retired later.
+                    var removed = false
+                    var err: NSError?
+                    NSFileCoordinator().coordinate(writingItemAt: plain, options: .forDeleting, error: &err) { url in
+                        guard let now = sig(url), now.size == before.size, now.mtime == before.mtime else { return }
+                        removed = (try? FileManager.default.removeItem(at: url)) != nil
+                    }
+                    guard removed, let after = sig(packed) else { return }
+                    out.append(Converted(id: id, old: before, new: after, before: before.size, after: after.size))
+                }
+            }
+            return out
+        }.value
+
+        guard !done.isEmpty else { return 0 }
+        // Carry the caches across instead of letting them miss.  They are
+        // keyed on file size + mtime, which compression changes, but the
+        // decoded ride — and so its summary and wire hash — does not.  Only
+        // entries that matched the pre-compression file are carried; a stale
+        // one is left to recompute as before.
+        for c in done {
+            if let e = summaryCache[c.id], e.fileSize == c.old.size, e.fileModifiedEpoch == c.old.mtime {
+                summaryCache[c.id] = SummaryCacheEntry(summary: e.summary, fileSize: c.new.size, fileModifiedEpoch: c.new.mtime)
+            }
+            if let e = hashCache[c.id], e.fileSize == c.old.size, e.fileModifiedEpoch == c.old.mtime {
+                hashCache[c.id] = HashCacheEntry(hash: e.hash, fileSize: c.new.size, fileModifiedEpoch: c.new.mtime)
+            }
+        }
+        persistSummaryCacheSoon()
+        persistHashCacheSoon()
+        let b = done.reduce(0) { $0 + $1.before }, a = done.reduce(0) { $0 + $1.after }
+        Self.log.info("compress: \(done.count) rides, \(b / 1_000_000) MB -> \(a / 1_000_000) MB")
+        return done.count
     }
 }

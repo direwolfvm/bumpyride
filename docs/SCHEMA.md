@@ -17,6 +17,7 @@ The Swift source of truth lives in [`BumpyRide/Models.swift`](../BumpyRide/Model
 | Numbers | JSON numbers; coordinates and bumpiness are decimal, point counts are integer |
 | Unknown fields | Consumers MUST ignore fields they don't recognize |
 | Missing optional fields | Treat as the documented default; do not error |
+| On-device file | `<UUID>.json`, or `<UUID>.json.xz` for rides older than two weeks (iOS v2.3). The `.xz` form is a standard xz stream of the identical JSON — `xz -d` or Python's `lzma` reads it. If both exist for one ride, the plain file is newer and wins. Wire payloads are always uncompressed JSON; this affects only files on disk. |
 
 ## Versioning
 

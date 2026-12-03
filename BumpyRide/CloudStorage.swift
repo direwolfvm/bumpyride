@@ -123,7 +123,10 @@ final class CloudStorage {
         var copied = 0
         var skipped = 0
         var failed = 0
-        for url in files where url.pathExtension == "json" {
+        // v2.3 C1: compressed rides are `<id>.json.xz`, whose pathExtension
+        // is "xz" — matching on the extension alone would leave them behind
+        // in local storage, invisible to the iCloud-backed store.
+        for url in files where url.lastPathComponent.hasSuffix(".json") || url.lastPathComponent.hasSuffix(RideStore.packedSuffix) {
             let dest = ridesDirectoryURL.appendingPathComponent(url.lastPathComponent)
             do {
                 if FileManager.default.fileExists(atPath: dest.path) {

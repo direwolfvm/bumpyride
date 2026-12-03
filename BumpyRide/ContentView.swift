@@ -503,6 +503,10 @@ struct ContentView: View {
                 syncCoordinator.backfillAll(rideIds: reprocessed)
                 syncCoordinator.kick()
             }
+            // v2.3 C1: compress a batch of rides older than two weeks.  Last
+            // in launch work, background priority, and a no-op in Low Power
+            // Mode or on a warm phone — see `RideStore.compressOldRides`.
+            await store.compressOldRides()
         }
         .onChange(of: webAccount.isConnected) { _, isConnected in
             // When a user pairs (or re-pairs after disconnect), seed the queue with
