@@ -135,6 +135,18 @@ final class RideRecorder {
     /// (known follow-up; the sidecar-ndjson pattern from closeCalls
     /// extends naturally when we get there).
     private(set) var otherEvents: [OtherEvent] = []
+    /// v2.3 W1: WeatherKit readings used during this recording, in time
+    /// order, one per distinct observation time.  Fed by
+    /// `WeatherCoordinator` through `noteWeather(_:)` — the recorder makes
+    /// no WeatherKit calls of its own.  Like `otherEvents`, NOT
+    /// crash-journaled: a recovered ride carries `nil` ("unknown"), not
+    /// `[]` ("tried and got nothing").
+    private(set) var weatherSamples: [WeatherSample] = []
+    /// Supplies the coordinator's current observation if it is still
+    /// fresh for this location, so a ride started under a cached reading
+    /// gets it even if no new fetch happens before Stop.  Wired by
+    /// `ContentView`; nil in previews and leaves the seed out.
+    @ObservationIgnored var freshWeather: ((CLLocation?) -> WeatherSample?)?
     /// v1.7 J2: user-supplied categorizations of brake events that were
     /// detected and acknowledged during live recording.  Keyed by the
     /// brake event's `timestamp` (the peak-decel moment) because the
@@ -249,6 +261,7 @@ final class RideRecorder {
         points = []
         closeCalls = []
         otherEvents = []
+        weatherSamples = []
         brakeCategorizations = [:]
         totalDistanceMeters = 0
         maxRecordedBumpiness = 0
@@ -271,6 +284,10 @@ final class RideRecorder {
         try? journal.start(rideId: rideId, startedAt: now, schemaVersion: 3)
         autoPausedAt = nil
         state = .recording
+        if let seed = freshWeather?(location.lastLocation) {
+            noteWeather(seed)
+            Self.log.info("weather: seeded with a fresh reading from \(seed.timestamp)")
+        }
         motion.start()
         location.startUpdating()
         startAutoPauseWatch()
@@ -355,8 +372,32 @@ final class RideRecorder {
             points: points,
             pocketMode: nil,
             closeCallEvents: closeCalls,
-            otherEvents: otherEvents
+            otherEvents: otherEvents,
+            // `[]` when nothing was fetched: the feature was present, the
+            // weather just never arrived.  The server awards nothing for it.
+            weatherSamples: weatherSamples
         )
+    }
+
+    // MARK: - Weather
+
+    /// Record a reading the weather chip fetched.  Kept while recording
+    /// or paused — a pause is still inside the ride's span, and the
+    /// server matches each moving stretch to the nearest reading in time.
+    /// Ignored otherwise, so the idle heartbeat before and after a ride
+    /// never leaks into one.
+    func noteWeather(_ sample: WeatherSample) {
+        guard state == .recording || state == .paused else { return }
+        guard sample.isWithinServerBounds else {
+            Self.log.notice("weather: dropped an out-of-bounds reading at \(sample.timestamp)")
+            return
+        }
+        // WeatherKit hands back the same observation until it updates, so
+        // a refetch can repeat a timestamp.  One entry per timestamp.
+        guard !weatherSamples.contains(where: { $0.timestamp == sample.timestamp }),
+              weatherSamples.count < WeatherSample.maxPerRide else { return }
+        weatherSamples.append(sample)
+        weatherSamples.sort { $0.timestamp < $1.timestamp }
     }
 
     func reset() {
@@ -380,6 +421,7 @@ final class RideRecorder {
         points = []
         closeCalls = []
         otherEvents = []
+        weatherSamples = []
         brakeCategorizations = [:]
         totalDistanceMeters = 0
         maxRecordedBumpiness = 0

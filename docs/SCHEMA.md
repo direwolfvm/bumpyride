@@ -55,6 +55,7 @@ Non-breaking additions (adding a new optional field, adding a new enum case) do 
 - `CloseCall.category` (optional string, iOS v1.7): user-supplied classification of the close call. One of `vehicle`, `bike`, `pedestrian`. See the CloseCall table for null semantics.
 - `Ride.otherEvents` (optional array of `OtherEvent`, iOS v2.0): sparse list of user-reported "other" events (Blocked Lane + rider-defined custom kinds). `null` = ride predates the feature; `[]` = feature available, nothing logged. See the OtherEvent table — **note the `isCustom` privacy rule**.
 - `Ride.editedAt` (optional ISO-8601 date, iOS v2.0): when the ride's content was last edited by the user (trim, split, rename). `null` = never edited. Conflict-ordering hook for multi-client editing — see `RIDE_EDIT_WEB_HANDOFF.md`.
+- `Ride.weatherSamples` (optional array of `WeatherSample`, iOS v2.3): the WeatherKit readings the live weather chip used while recording. `null` = ride predates the feature (and the key is **omitted**, so existing rides keep their exact bytes and content hash); `[]` = feature present, no fetch succeeded. Used server-side for weather achievements — see `WEATHER_IOS_HANDOFF.md`.
 
 ## `Ride` object
 
@@ -72,6 +73,7 @@ The top-level object.
 | `brakeEvents` | array of `BrakeEvent` | no³ | Sparse list of hard-braking events detected post-hoc on this ride. Added in v3. `null`/missing = detection hasn't run yet (legacy rides queued for auto-reprocessing); `[]` = ran and found nothing. |
 | `closeCallEvents` | array of `CloseCall` | no⁵ | Sparse list of user-reported close calls captured by tapping the "Log close call" button during recording. Added in v3. `null`/missing = ride predates the feature (no backfill possible); `[]` = feature available but nothing logged. |
 | `otherEvents` | array of `OtherEvent` | no⁵ | Added in iOS v2.0. Sparse list of user-reported "other" events (built-in kinds like `blocked-lane`, plus rider-defined custom kinds). Same null semantics as `closeCallEvents`. |
+| `weatherSamples` | array of `WeatherSample` | no⁵ | Added in iOS v2.3. WeatherKit readings used during recording, in time order, one per distinct `timestamp`, at most 500. Same null semantics as `closeCallEvents`. Trim keeps the readings inside the new span plus the last one before it; split does the same for each half, so unlike events the halves may share one reading. |
 | `healthKitWorkoutUUID` | UUID string | no⁶ | Added in iOS v1.5. **Device-local**: the UUID of the `HKWorkout` we wrote to Apple Health on the iOS device that exported this ride. Only meaningful to the HealthKit store on that specific device; a server or a different device should treat it as opaque (round-trip it on storage but do not interpret). Used by the iOS app as a fast-path hint for the "✓ In Apple Health" badge; ground truth is always re-checked via `HKMetadataKeyExternalUUID == Ride.id` on the local HealthKit store. |
 
 ¹ Default: `1` for records lacking the field. ² Default: `null` (unknown). ³ Default: `null` (not detected). ⁵ Default: `null` (predates feature). ⁶ Default: `null` (not exported on this device).
@@ -130,6 +132,22 @@ Sparse — captured live when the rider taps the "Log close call" button during 
 | `category` | string | no⁸ | Added in v1.7. User-supplied classification. One of `vehicle`, `bike`, `pedestrian`. Default at tap-time is `vehicle` if the user dismisses the categorization modal. `null`/missing on legacy close calls recorded before v1.7.
 
 No severity or notes fields in the v1.0 of this feature. The design goal is one-handed, no-look tap-to-log while riding; richer metadata can be added later if the in-ride interaction model evolves.
+
+## `WeatherSample` object
+
+One WeatherKit observation. Added in iOS v2.3; full server contract in `WEATHER_IOS_HANDOFF.md`. No extra WeatherKit calls are made to produce these — they are the readings the live weather chip already fetched (15 min / 2 mi freshness gate), plus a still-fresh cached reading at ride start.
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `timestamp` | ISO-8601 date | yes | When the observation applies (`CurrentWeather.date`), not when it was fetched. May precede `Ride.startedAt` for a reading cached before the ride began. |
+| `temperatureC` | number | yes | °C. |
+| `apparentTemperatureC` | number | yes | Feels-like, °C. |
+| `windSpeedMps` | number | yes | m/s — same unit as `RidePoint.speed`. |
+| `windDirectionDeg` | number | yes | Compass degrees the wind blows **from** (WeatherKit's convention). |
+| `windGustMps` | number | no | m/s. Omitted when WeatherKit reports none. |
+| `condition` | string | yes | `WeatherCondition` raw value verbatim (`clear`, `drizzle`, `rain`, …). An open set. |
+
+Readings outside the server's bounds (non-finite; temperatures outside −80…70 °C; wind outside 0…120 m/s; direction outside 0…360) are dropped on device rather than sent. Not crash-journaled: a ride recovered after a force-quit carries `null`, not `[]`.
 
 ## `OtherEvent` object
 

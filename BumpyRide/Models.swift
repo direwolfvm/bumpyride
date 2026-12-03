@@ -284,6 +284,61 @@ nonisolated enum BrakeEventCategory: String, Codable, Equatable, Sendable, CaseI
 /// and average bumpiness) plus pure-functional `trimmed` and `split` helpers used
 /// by the editor.
 ///
+/// One WeatherKit observation used while a ride was recording (v2.3 W1).
+/// Wire format and server behaviour: `docs/WEATHER_IOS_HANDOFF.md`.
+///
+/// These are the readings the live weather chip already fetched — saving
+/// them costs no extra WeatherKit calls.  The server uses them for weather
+/// achievements: feels-like temperature, and head-on wind against the
+/// ride's own heading.
+///
+/// Plain values rather than WeatherKit types so this file stays free of
+/// the WeatherKit import; `WeatherCoordinator` does the conversion.  Field
+/// names are the wire keys verbatim (synthesized `Codable`, and the wire
+/// encoder sorts keys), and `windGustMps` is omitted when nil.
+nonisolated struct WeatherSample: Codable, Hashable, Sendable {
+    /// When the observation applies (`CurrentWeather.date`), not when it
+    /// was fetched.  Also the dedup key: one entry per distinct timestamp.
+    var timestamp: Date
+    var temperatureC: Double
+    /// Feels-like.  What the temperature achievements count against.
+    var apparentTemperatureC: Double
+    /// Same unit as `RidePoint.speed`.
+    var windSpeedMps: Double
+    /// Compass degrees the wind blows FROM — WeatherKit's convention, and
+    /// the one `WindRelation` uses.
+    var windDirectionDeg: Double
+    var windGustMps: Double?
+    /// `WeatherCondition.rawValue`, verbatim.  An open set on the server.
+    var condition: String
+
+    /// The bounds the server enforces.  It drops a reading outside them
+    /// rather than failing the sync, but there is no point sending one.
+    var isWithinServerBounds: Bool {
+        let nums = [temperatureC, apparentTemperatureC, windSpeedMps, windDirectionDeg] + (windGustMps.map { [$0] } ?? [])
+        return nums.allSatisfy(\.isFinite)
+            && (-80...70).contains(temperatureC) && (-80...70).contains(apparentTemperatureC)
+            && (0...120).contains(windSpeedMps) && (0...360).contains(windDirectionDeg)
+            && (windGustMps.map { (0...120).contains($0) } ?? true)
+    }
+
+    /// The server's per-ride cap.
+    static let maxPerRide = 500
+
+    /// The readings that describe `start...end`: those inside it, plus the
+    /// last one before `start`, which still describes the weather at the
+    /// new start (the handoff's trim/split rule).  `end` is inclusive
+    /// unless `endExclusive`.  `nil` in, `nil` out: a ride that predates
+    /// the feature stays that way after an edit.
+    static func covering(_ samples: [WeatherSample]?, from start: Date, to end: Date,
+                         endExclusive: Bool = false) -> [WeatherSample]? {
+        guard let samples else { return nil }
+        let before = samples.filter { $0.timestamp < start }.max { $0.timestamp < $1.timestamp }
+        let inside = samples.filter { $0.timestamp >= start && (endExclusive ? $0.timestamp < end : $0.timestamp <= end) }
+        return (before.map { [$0] } ?? []) + inside
+    }
+}
+
 /// The JSON wire-format keys are locked via the explicit `CodingKeys` enum, and the
 /// custom `init(from:)` supplies sensible defaults for fields that didn't exist in
 /// earlier on-disk records (`schemaVersion` → 1, `pocketMode` → nil), so old files
@@ -369,6 +424,12 @@ nonisolated struct Ride: Codable, Identifiable, Hashable {
     /// letting an iOS re-upload silently clobber a web edit (or vice
     /// versa).  See `docs/RIDE_EDIT_WEB_HANDOFF.md`.
     var editedAt: Date?
+    /// v2.3 W1: WeatherKit readings used while recording, in time order.
+    /// Same three states as `closeCallEvents`: `nil` predates the feature
+    /// (and is *omitted* on the wire, so every existing ride keeps its
+    /// exact bytes and content hash); `[]` means the feature was present
+    /// but no fetch succeeded; otherwise the readings.  Not backfillable.
+    var weatherSamples: [WeatherSample]?
 
     init(
         id: UUID = UUID(),
@@ -381,7 +442,8 @@ nonisolated struct Ride: Codable, Identifiable, Hashable {
         brakeEvents: [BrakeEvent]? = nil,
         closeCallEvents: [CloseCall]? = nil,
         otherEvents: [OtherEvent]? = nil,
-        healthKitWorkoutUUID: UUID? = nil
+        healthKitWorkoutUUID: UUID? = nil,
+        weatherSamples: [WeatherSample]? = nil
     ) {
         self.id = id
         self.title = title
@@ -394,6 +456,7 @@ nonisolated struct Ride: Codable, Identifiable, Hashable {
         self.closeCallEvents = closeCallEvents
         self.otherEvents = otherEvents
         self.healthKitWorkoutUUID = healthKitWorkoutUUID
+        self.weatherSamples = weatherSamples
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -409,6 +472,7 @@ nonisolated struct Ride: Codable, Identifiable, Hashable {
         case otherEvents
         case healthKitWorkoutUUID
         case editedAt
+        case weatherSamples
     }
 
     init(from decoder: Decoder) throws {
@@ -437,6 +501,10 @@ nonisolated struct Ride: Codable, Identifiable, Hashable {
         self.healthKitWorkoutUUID = try c.decodeIfPresent(UUID.self, forKey: .healthKitWorkoutUUID)
         // editedAt missing → nil → never edited (v2.0 Q1 additive).
         self.editedAt = try c.decodeIfPresent(Date.self, forKey: .editedAt)
+        // weatherSamples missing → nil → ride predates v2.3 W1.  Decoded
+        // strictly: a malformed array from a future server would throw
+        // here, the same as any other field, rather than be half-read.
+        self.weatherSamples = try c.decodeIfPresent([WeatherSample].self, forKey: .weatherSamples)
     }
 
     var duration: TimeInterval { endedAt.timeIntervalSince(startedAt) }
@@ -520,6 +588,7 @@ nonisolated struct Ride: Codable, Identifiable, Hashable {
         copy.otherEvents = otherEvents.map { events in
             events.filter { $0.timestamp >= copy.startedAt && $0.timestamp <= copy.endedAt }
         }
+        copy.weatherSamples = WeatherSample.covering(weatherSamples, from: copy.startedAt, to: copy.endedAt)
         copy.editedAt = Date()
         return copy
     }
@@ -563,6 +632,13 @@ nonisolated struct Ride: Codable, Identifiable, Hashable {
         second.otherEvents = otherEvents.map { events in
             events.filter { $0.timestamp >= boundary }
         }
+        // Weather is a reading of conditions, not an event, so unlike the
+        // events above it is NOT a strict partition: the second half also
+        // keeps the last reading before its start, which still describes
+        // the weather there.  The first half keeps a pre-start seed the
+        // same way, through `covering`.
+        first.weatherSamples = WeatherSample.covering(weatherSamples, from: startedAt, to: boundary, endExclusive: true)
+        second.weatherSamples = WeatherSample.covering(weatherSamples, from: boundary, to: second.endedAt)
         let now = Date()
         first.editedAt = now
         second.editedAt = now

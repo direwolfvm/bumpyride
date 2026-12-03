@@ -51,7 +51,7 @@ struct ContentView: View {
     /// resumes, tab switches, etc.  RideView's live-recording
     /// polling calls `refresh(near:)` at 1 Hz; the coordinator's
     /// freshness gate makes most calls no-ops.
-    @State private var weatherCoordinator = WeatherCoordinator()
+    @State private var weatherCoordinator: WeatherCoordinator
 
     /// Owns the app's single `HKHealthStore` and tracks user
     /// authorization for the Apple Health integration.  Read by the
@@ -159,6 +159,12 @@ struct ContentView: View {
         // with a reference to it.  No semantic change for the rest of
         // the app — recorder behaves the same as before.
         let recorder = RideRecorder()
+        // v2.3 W1: readings the weather chip fetches are saved with the
+        // ride.  Wired here, where both are built, so the pair SwiftUI
+        // keeps in @State is always a pair that was wired together.
+        let weather = WeatherCoordinator()
+        weather.onObservation = { [weak recorder] sample in recorder?.noteWeather(sample) }
+        recorder.freshWeather = { [weak weather] location in weather?.freshSample(near: location) }
         // appState is constructed inline on its @State property; we
         // need an explicit reference for WatchCoordinator init too,
         // so promote it here.
@@ -190,6 +196,7 @@ struct ContentView: View {
         _healthKitEnergyEstimator = State(initialValue: healthEstimator)
         _healthKitExporter = State(initialValue: healthExporter)
         _recorder = State(initialValue: recorder)
+        _weatherCoordinator = State(initialValue: weather)
         _watchCoordinator = State(initialValue: watchCoordinator)
         _watchLaunchCoordinator = State(initialValue: watchLaunchCoordinator)
         _appState = State(initialValue: appState)

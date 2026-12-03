@@ -73,6 +73,12 @@ final class WeatherCoordinator {
     /// the network is slow.
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
 
+    /// v2.3 W1: called with every successful observation, as it lands.
+    /// `ContentView` points this at `RideRecorder.noteWeather`, which
+    /// keeps it only while a ride is recording.  Purely a tap on fetches
+    /// that already happen for the chip — it never causes one.
+    @ObservationIgnored var onObservation: ((WeatherSample) -> Void)?
+
     /// Maximum age before a cached observation is considered stale.
     /// Outdoor weather doesn't change in seconds; 15 min is plenty
     /// of resolution for a recreational ride.
@@ -140,6 +146,7 @@ final class WeatherCoordinator {
                 self.current = weather.currentWeather
                 self.lastFetchAt = Date()
                 self.lastFetchLocation = location
+                self.onObservation?(Self.sample(from: weather.currentWeather))
                 Self.log.info("Weather fetched: \(weather.currentWeather.temperature.formatted()), wind \(weather.currentWeather.wind.speed.formatted()) from \(String(format: "%.0f", weather.currentWeather.wind.direction.value))°")
             } catch {
                 Self.log.error("WeatherKit fetch failed: \(String(describing: error))")
@@ -171,6 +178,39 @@ final class WeatherCoordinator {
         Self.log.notice("Weather: WeatherKit not built into this platform")
         #endif
     }
+
+    /// v2.3 W1: the cached observation as a ride reading, if it is still
+    /// fresh — the same 15 min / 2 mi gate the fetches use.  With no
+    /// location yet (a ride started before the first fix) only the time
+    /// half of the gate applies: the rider hasn't gone anywhere.
+    func freshSample(near location: CLLocation?) -> WeatherSample? {
+        #if canImport(WeatherKit)
+        guard let current, let lastFetchAt,
+              Date().timeIntervalSince(lastFetchAt) <= Self.staleAfterSeconds else { return nil }
+        if let location, let lastFetchLocation,
+           location.distance(from: lastFetchLocation) > Self.staleAfterMeters { return nil }
+        return Self.sample(from: current)
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(WeatherKit)
+    /// WeatherKit → wire units.  Everything goes through `Measurement`
+    /// conversion rather than assuming WeatherKit's base unit, which
+    /// follows the device locale.
+    private static func sample(from w: CurrentWeather) -> WeatherSample {
+        WeatherSample(
+            timestamp: w.date,
+            temperatureC: w.temperature.converted(to: .celsius).value,
+            apparentTemperatureC: w.apparentTemperature.converted(to: .celsius).value,
+            windSpeedMps: w.wind.speed.converted(to: .metersPerSecond).value,
+            windDirectionDeg: w.wind.direction.converted(to: .degrees).value,
+            windGustMps: w.wind.gust?.converted(to: .metersPerSecond).value,
+            condition: w.condition.rawValue
+        )
+    }
+    #endif
 
     /// True if our cache is still fresh relative to the supplied
     /// location.  Phase I2 uses this for the freshness gate;
