@@ -141,13 +141,14 @@ struct SavedRidesView: View {
                 }
             } else {
                 Section("Routes") {
-                    ForEach(routes.routes.sorted { $0.rideIDs.count > $1.rideIDs.count }) { route in
+                    ForEach(routeEntries) { entry in
                         NavigationLink {
-                            RouteDetailView(routeID: route.id, routeStore: routes, rideStore: store,
+                            RouteDetailView(routeID: entry.id, routeStore: routes, rideStore: store,
                                             appState: appState, settings: settings,
-                                            webAccount: webAccount, rideScoreCache: rideScoreCache)
+                                            webAccount: webAccount, rideScoreCache: rideScoreCache,
+                                            startOnBoth: entry.isPair)
                         } label: {
-                            routeRow(route, rides: route.rideIDs.compactMap { byID[$0] })
+                            routeRow(entry.name, rides: entry.rideIDs.compactMap { byID[$0] })
                         }
                     }
                 }
@@ -172,7 +173,35 @@ struct SavedRidesView: View {
         }
     }
 
-    private func routeRow(_ route: RideRoute, rides: [RideSummary]) -> some View {
+    /// One row of the routes list: a route, or (v2.4 T4) two paired routes
+    /// as one row that opens on both directions together.
+    private struct RouteEntry: Identifiable {
+        /// The route the page opens for: a pair's first.
+        let id: UUID
+        let name: String
+        let rideIDs: [UUID]
+        let isPair: Bool
+    }
+
+    /// Busiest first.
+    private var routeEntries: [RouteEntry] {
+        var entries: [RouteEntry] = []
+        var listed = Set<UUID>()
+        for route in routes.routes where !listed.contains(route.id) {
+            if let other = routes.partner(of: route.id) {
+                let (first, second) = RideRoute.inPairOrder(route, other)
+                listed.formUnion([first.id, second.id])
+                entries.append(RouteEntry(id: first.id, name: "\(first.name) ⇄ \(second.name)",
+                                          rideIDs: first.rideIDs + second.rideIDs, isPair: true))
+            } else {
+                listed.insert(route.id)
+                entries.append(RouteEntry(id: route.id, name: route.name, rideIDs: route.rideIDs, isPair: false))
+            }
+        }
+        return entries.sorted { $0.rideIDs.count > $1.rideIDs.count }
+    }
+
+    private func routeRow(_ name: String, rides: [RideSummary]) -> some View {
         let average = rides.isEmpty ? 0 : rides.reduce(0) { $0 + $1.averageBumpiness } / Double(rides.count)
         let typical = rides.map(\.distanceMeters).sorted().dropFirst(rides.count / 2).first
         let last = rides.map(\.startedAt).max()
@@ -181,7 +210,8 @@ struct SavedRidesView: View {
                 .fill(rides.isEmpty ? Color.secondary.opacity(0.3) : settings.color(for: average))
                 .frame(width: 8, height: 44)
             VStack(alignment: .leading, spacing: 2) {
-                Text(route.name).font(.headline).lineLimit(1)
+                // Two lines, for a pair's two names.
+                Text(name).font(.headline).lineLimit(2)
                 HStack(spacing: 8) {
                     Text("\(rides.count) ride\(rides.count == 1 ? "" : "s")")
                     if let typical {

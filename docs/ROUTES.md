@@ -154,6 +154,89 @@ account (the simulator read the saved answer from a file). Production
 was checked only without a token: once PR 109 was deployed the address
 answered 401.
 
+## Pairs: the same trip in both directions (v2.4 T4)
+
+The ride in and the ride home are two routes, because direction matters
+to times and to which side of the street the potholes are on. Pairing
+says they are the same trip, so they can be looked at one at a time or
+together. A pair is still two routes: rides never move between them, and
+each keeps its own name, path and statistics.
+
+**What can be paired.** Two routes where each starts within 400 m of
+where the other ends (`RouteSignature.isReverse(of:)`). The ground in
+between is not compared: the way home is often on different streets. A
+route has at most one partner, and a route without a path has none.
+
+**Where it is offered.**
+
+- The New Route sheet, when the ride runs the other way from an
+  unpaired route: "Pair with …", on by default.
+- A route's page, as a one-line suggestion when an unpaired route runs
+  the other way. "Not Now" is remembered on that phone.
+- The route's menu: "Pair With…" lists the unpaired routes that run the
+  other way, best match first; "Unpair from …" ends it.
+
+Deleting a route, or merging it into another, unpairs its partner.
+
+**Looking at a pair.** In the routes list a pair is one row with both
+names and both routes' rides, and opens on both directions. The route
+page has a switch at the top: one route, the other, or Both. The names
+on the switch, the chart legend and the ride rows drop the words the two
+names share ("Trail north" and "Trail south" become "north" and
+"south"); names too long for a third of the screen get a menu instead.
+
+With Both chosen, the summary covers both routes' rides, the
+ride-by-ride chart draws one series per direction, and each ride row
+says which way it went. The menu then only offers to unpair, since there
+is no one route to rename or delete.
+
+**Statistics from bumpyride.me for both together** are not in the app
+yet: they need the server to work the two routes out as one
+(`docs/ROUTE_PAIRS_WEB_HANDOFF.md`). Until then Both shows the phone's
+own figures, and each direction on its own keeps the full statistics.
+
+**Stored and synced** as one optional field on each route,
+`pairedRouteID`, naming the other. A link counts only when both routes
+hold it (`RideRoute.withMutualPairs`). The server already keeps fields
+it does not know, so the link syncs without a server change. In a merge
+the link follows the name's rule (this phone's if it changed it here,
+otherwise the server's), and then any link not held by both routes is
+dropped: if two phones pair a route with different partners, the later
+write stands and the other partner is left unpaired.
+
+Checked 2026-12-15, with the app's sources compiled as they are:
+
+- **On a copy of a rider's real routes file** (two commute routes, about
+  100 rides each): the two are each other's reverse (ends 52 m and 138 m
+  apart, 73% of the ground shared) and each is the other's only
+  suggestion; pairing links both, changes nothing else and is one
+  change to sync; unpairing gives back the original file byte for byte;
+  same-direction and pathless routes cannot be paired; a new partner
+  ends the old pairing; delete and merge unpair the partner; a link held
+  by one route only is not a pair (47 checks with the two below).
+- **Merge rules**, case by case: paired or unpaired on either side, a
+  partner deleted on either side, no common ancestor, and two phones
+  choosing different partners.
+- **Two devices through sync against a stand-in server** that refuses
+  any link not held by both routes: 1,200 rounds of random changes
+  including pairing and unpairing. Both devices and the server always
+  end identical, every link is mutual, no ride is on two routes, nothing
+  is written once settled, and the server never refused a write.
+- **Against the merged web app** (bumpyride-web `main` at PR 109, run
+  locally on a scratch database), through the app's real client (15
+  checks): the links come back and the whole file is identical; a second
+  phone receives the pair without writing; unpairing travels back; two
+  phones pairing differently end the same; statistics for a paired route
+  still answer; another account sees nothing.
+- **In the simulator**, with a copy of those routes and 36 of their
+  rides: the suggestion and its Pair button, the switch (each direction
+  and Both), the two-series chart, ride rows, both menus, the paired row
+  in the list, and the New Route sheet creating a route, adding 17
+  matching rides and pairing it.
+
+Not checked: the running app syncing a pair with a real account, and
+two real devices.
+
 ## The routes file
 
 `routes.json`, and the body sent to bumpyride.me, is an array with ISO
@@ -174,8 +257,13 @@ answered 401.
 }]
 ```
 
+A paired route also has `"pairedRouteID": "UUID"`, the other route's id;
+the key is absent when the route is not paired.
+
 A route's end points are effectively a home and a workplace: private to
-the account, never public.
+the account, never public. The example's coordinates are made up; keep
+real ones, and screenshots that show a route on a map, out of this
+repository, which is public.
 
 `cells` packs each square as `(y << 32) | (x & 0xFFFFFFFF)`, where
 `y = floor(lat / (150 / 111320))` and

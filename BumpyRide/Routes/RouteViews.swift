@@ -19,13 +19,26 @@ struct RouteCreateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var addMatching = true
+    /// v2.4 T4: pair the new route with the one that runs the other way.
+    @State private var pairWithReverse = true
     @State private var phase: Phase = .asking
     @FocusState private var nameFocused: Bool
+    /// This ride's path, taken once: it is read on every keystroke of the
+    /// name otherwise.
+    private let signature: RouteSignature?
+
+    init(ride: Ride, routeStore: RouteStore, rideStore: RideStore, onCreated: @escaping (RideRoute) -> Void = { _ in }) {
+        self.ride = ride
+        self.routeStore = routeStore
+        self.rideStore = rideStore
+        self.onCreated = onCreated
+        signature = RouteSignature(points: ride.points)
+    }
 
     private enum Phase: Equatable {
         case asking
         case working
-        case done(routeName: String, added: Int)
+        case done(routeName: String, added: Int, pairedWith: String?)
     }
 
     /// The rides a search would look through: everything not on a route,
@@ -37,7 +50,13 @@ struct RouteCreateSheet: View {
 
     /// A ride too short to have a path can be a route, but nothing can be
     /// matched to it.
-    private var hasPath: Bool { RouteSignature(points: ride.points) != nil }
+    private var hasPath: Bool { signature != nil }
+
+    /// An unpaired route that runs the other way from this ride: the ride
+    /// in, when this is the ride home.
+    private var reverse: RideRoute? {
+        signature.flatMap { routeStore.pairCandidates(for: $0).first }
+    }
 
     var body: some View {
         NavigationStack {
@@ -45,7 +64,7 @@ struct RouteCreateSheet: View {
                 switch phase {
                 case .asking: asking
                 case .working: working
-                case .done(let routeName, let added): done(routeName, added)
+                case .done(let routeName, let added, let pairedWith): done(routeName, added, pairedWith)
                 }
             }
             .navigationTitle("New Route")
@@ -92,6 +111,16 @@ struct RouteCreateSheet: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
+
+        if let reverse {
+            Section {
+                Toggle("Pair with “\(reverse.name)”", isOn: $pairWithReverse)
+            } header: {
+                Text("Other direction")
+            } footer: {
+                Text("This ride runs the other way from “\(reverse.name)”: it starts where that route ends. Paired routes stay two routes, and you can look at either one or both together.")
+            }
+        }
     }
 
     @ViewBuilder private var working: some View {
@@ -112,7 +141,7 @@ struct RouteCreateSheet: View {
         }
     }
 
-    @ViewBuilder private func done(_ routeName: String, _ added: Int) -> some View {
+    @ViewBuilder private func done(_ routeName: String, _ added: Int, _ pairedWith: String?) -> some View {
         Section {
             Label {
                 Text(added == 0
@@ -121,6 +150,9 @@ struct RouteCreateSheet: View {
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             }
+            if let pairedWith {
+                Label("Paired with “\(pairedWith)”.", systemImage: "arrow.left.arrow.right")
+            }
         }
         Section {
             Button("Done") { dismiss() }
@@ -128,7 +160,9 @@ struct RouteCreateSheet: View {
     }
 
     private func create() async {
+        let reverse = pairWithReverse ? reverse : nil
         let route = routeStore.createRoute(named: name, from: ride)
+        if let reverse { routeStore.pair(route.id, with: reverse.id) }
         onCreated(route)
         guard addMatching, hasPath, unassignedOthers > 0 else {
             dismiss()
@@ -136,7 +170,7 @@ struct RouteCreateSheet: View {
         }
         phase = .working
         let added = await routeStore.addMatchingRides(to: route.id, among: rideStore.rides, reading: rideStore)
-        phase = .done(routeName: route.name, added: added)
+        phase = .done(routeName: route.name, added: added, pairedWith: reverse?.name)
     }
 }
 
@@ -150,8 +184,16 @@ struct RouteDetailView: View {
     let settings: AppSettings
     let webAccount: WebAccount
     let rideScoreCache: RideScoreCache
+    /// v2.4 T4: open a paired route on both directions together.
+    var startOnBoth = false
 
     @Environment(\.dismiss) private var dismiss
+    /// Which of a pair's routes the page is showing. Nil until the rider
+    /// picks: then `startOnBoth` decides.
+    @State private var picked: Showing?
+    /// Pairings the rider said "not now" to, so the suggestion isn't made
+    /// again on this phone. "idA|idB" entries, comma-separated.
+    @AppStorage("routePairsDeclined") private var declinedPairs = ""
     @State private var metric: Metric = .bumpiness
     @State private var renaming = false
     @State private var newName = ""
@@ -161,6 +203,13 @@ struct RouteDetailView: View {
     /// v2.4 T3: this route's statistics from bumpyride.me, while the page
     /// is up. Nil until (and unless) the server answers.
     @State private var serverStats: RouteStatsData?
+    /// The route `serverStats` is about.
+    @State private var serverStatsRoute: UUID?
+
+    enum Showing: Hashable {
+        case one(UUID)
+        case both
+    }
 
     enum Metric: String, CaseIterable, Identifiable {
         case bumpiness = "Bumpiness"
@@ -170,33 +219,102 @@ struct RouteDetailView: View {
         var id: String { rawValue }
     }
 
-    private var route: RideRoute? { routeStore.route(routeID) }
+    /// The route this page was opened for and the one paired with it, in
+    /// the order a pair is always shown. Nil when it isn't paired.
+    private var pair: (RideRoute, RideRoute)? {
+        guard let mine = routeStore.route(routeID), let other = routeStore.partner(of: routeID) else { return nil }
+        return RideRoute.inPairOrder(mine, other)
+    }
+
+    private var showing: Showing {
+        guard let pair else { return .one(routeID) }
+        switch picked {
+        case .both: return .both
+        case .one(let id) where id == pair.0.id || id == pair.1.id: return .one(id)
+        default: return startOnBoth ? .both : .one(routeID)
+        }
+    }
+
+    /// The one route being shown; nil while both are.
+    private var route: RideRoute? {
+        if case .one(let id) = showing { return routeStore.route(id) }
+        return nil
+    }
+
+    /// One route, or a pair's two.
+    private var shownRoutes: [RideRoute] {
+        if let route { return [route] }
+        return pair.map { [$0.0, $0.1] } ?? []
+    }
+
+    /// What a pair's two routes are called on this page, where there is
+    /// little room: their names without what the two have in common.
+    private var directionNames: [UUID: String] {
+        guard let pair else { return [:] }
+        let short = RideRoute.shortNames(pair.0.name, pair.1.name)
+        return [pair.0.id: short.0, pair.1.id: short.1]
+    }
 
     /// Newest first. Rides not on this phone (not yet downloaded) are
     /// simply absent.
     private var stats: [RouteRideStats] {
-        guard let route else { return [] }
-        let ids = Set(route.rideIDs)
-        return rideStore.rides.filter { ids.contains($0.id) }
+        let names = directionNames
+        var routeOf: [UUID: UUID] = [:]
+        for route in shownRoutes { for ride in route.rideIDs { routeOf[ride] = route.id } }
+        return rideStore.rides.filter { routeOf[$0.id] != nil }
             .sorted { $0.startedAt > $1.startedAt }
             .map { ride in
                 var points: Int?
                 if case .loaded(let data) = rideScoreCache.entry(for: ride.id) { points = data.earnedPoints }
-                return RouteRideStats(ride, points: points)
+                return RouteRideStats(ride, points: points, routeName: routeOf[ride.id].flatMap { names[$0] } ?? "")
             }
+    }
+
+    /// What reloads the page's figures from bumpyride.me: which routes,
+    /// and how many rides are on them.
+    private var loadKey: [String] {
+        shownRoutes.map { "\($0.id.uuidString):\($0.rideIDs.count)" }
+    }
+
+    /// An unpaired route that runs the other way from the one shown, if
+    /// the rider hasn't already turned the pairing down.
+    private var suggestedPartner: RideRoute? {
+        guard pair == nil, let route, let other = routeStore.pairCandidates(for: route.id).first,
+              !declinedPairs.split(separator: ",").contains(Substring(Self.pairKey(route.id, other.id))) else { return nil }
+        return other
+    }
+
+    private static func pairKey(_ a: UUID, _ b: UUID) -> String {
+        [a.uuidString, b.uuidString].sorted().joined(separator: "|")
     }
 
     var body: some View {
         let stats = stats
         let totals = RouteTotals(stats)
+        let both = showing == .both
         List {
+            if let pair {
+                Section { directionPicker(pair) }
+            }
+            if let other = suggestedPartner, let route {
+                Section { pairSuggestion(route, other) }
+            }
             if stats.isEmpty {
-                ContentUnavailableView("No rides on this route", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                ContentUnavailableView(both ? "No rides on these routes" : "No rides on this route",
+                    systemImage: "point.topleft.down.to.point.bottomright.curvepath",
                     description: Text("Add a ride from its summary, or look for matching rides from the menu."))
             } else {
-                Section { summary(totals) }
-                if let serverStats {
+                Section { summary(totals) } footer: {
+                    if both, let pair {
+                        // Counted from the rides shown, so the two numbers
+                        // add up to the one above them.
+                        let first = stats.filter { $0.routeName == directionNames[pair.0.id] }.count
+                        Text("“\(pair.0.name)” and “\(pair.1.name)” together: \(first) and \(stats.count - first) rides.")
+                    }
+                }
+                if let serverStats, let route, serverStatsRoute == route.id {
                     RouteStatsSections(stats: serverStats, settings: settings)
+                        .id(route.id)
                 }
                 if stats.count >= 2 {
                     Section {
@@ -204,8 +322,8 @@ struct RouteDetailView: View {
                             ForEach(availableMetrics(totals)) { Text($0.rawValue).tag($0) }
                         }
                         .pickerStyle(.segmented)
-                        chart(stats)
-                            .frame(height: 170)
+                        chart(stats, split: both)
+                            .frame(height: both ? 200 : 170)
                             .padding(.vertical, 4)
                     } header: {
                         Text("Ride by ride")
@@ -217,7 +335,7 @@ struct RouteDetailView: View {
                             let id = s.id
                             Task { if let full = await rideStore.fullRide(id: id) { appState.open(full) } }
                         } label: {
-                            rideRow(s)
+                            rideRow(s, showsRoute: both)
                         }
                         .buttonStyle(.plain)
                         .swipeActions(edge: .trailing) {
@@ -244,26 +362,83 @@ struct RouteDetailView: View {
                 }
             }
         }
-        .navigationTitle(route?.name ?? "Route")
+        .navigationTitle(route?.name ?? (pair == nil ? "Route" : "Both Directions"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { menu }
         }
         .alert("Rename route", isPresented: $renaming) {
             TextField("Route name", text: $newName)
-            Button("Save") { routeStore.rename(routeID, to: newName) }
+            Button("Save") { if let route { routeStore.rename(route.id, to: newName) } }
             Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog("Delete this route?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete route", role: .destructive) {
-                routeStore.delete(routeID)
-                dismiss()
+                guard let route else { return }
+                routeStore.delete(route.id)
+                leave(route.id)
             }
         } message: {
-            Text("The rides on it are kept. They just won't be on a route.")
+            Text(pair == nil ? "The rides on it are kept. They just won't be on a route."
+                 : "The rides on it are kept. They just won't be on a route, and the other direction will no longer be paired.")
         }
-        .task(id: route?.rideIDs.count) { await loadScores() }
-        .task(id: route?.rideIDs.count) { await loadServerStats() }
+        .task(id: loadKey) { await loadScores() }
+        .task(id: loadKey) { await loadServerStats() }
+    }
+
+    /// A route shown here is gone (deleted, or merged away). If it was the
+    /// one this page was opened for, the page goes with it; if it was the
+    /// other direction, the page falls back to its own route.
+    private func leave(_ goneID: UUID) {
+        if goneID == routeID { dismiss() } else { picked = nil }
+    }
+
+    /// One direction, the other, or both. A three-way switch when the
+    /// names are short enough to be read in a third of the screen each;
+    /// otherwise a menu, which has room for any name.
+    @ViewBuilder
+    private func directionPicker(_ pair: (RideRoute, RideRoute)) -> some View {
+        let names = directionNames
+        let first = names[pair.0.id] ?? pair.0.name, second = names[pair.1.id] ?? pair.1.name
+        let selection = Binding(get: { showing }, set: { picked = $0 })
+        if max(first.count, second.count) <= 14 {
+            Picker("Show", selection: selection) {
+                Text(first).tag(Showing.one(pair.0.id))
+                Text(second).tag(Showing.one(pair.1.id))
+                Text("Both").tag(Showing.both)
+            }
+            .pickerStyle(.segmented)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        } else {
+            Picker("Show", selection: selection) {
+                Text(pair.0.name).tag(Showing.one(pair.0.id))
+                Text(pair.1.name).tag(Showing.one(pair.1.id))
+                Text("Both directions").tag(Showing.both)
+            }
+        }
+    }
+
+    private func pairSuggestion(_ route: RideRoute, _ other: RideRoute) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("“\(other.name)” runs the other way", systemImage: "arrow.left.arrow.right")
+                .font(.callout.weight(.semibold))
+            Text("Pair them to look at either direction on its own or both together. They stay two routes.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 20) {
+                Button("Pair") { routeStore.pair(route.id, with: other.id) }
+                    .fontWeight(.semibold)
+                Button("Not Now") {
+                    declinedPairs = (declinedPairs.split(separator: ",").map(String.init) + [Self.pairKey(route.id, other.id)]).joined(separator: ",")
+                }
+                .foregroundStyle(.secondary)
+            }
+            // Borderless, so each button takes its own tap instead of the
+            // whole row taking both.
+            .buttonStyle(.borderless)
+        }
+        .padding(.vertical, 4)
     }
 
     // MARK: - Pieces
@@ -297,33 +472,66 @@ struct RouteDetailView: View {
         }
     }
 
+    /// With `split`, a pair's two directions are drawn as two series (two
+    /// lines, or one bar a day in two parts) and told apart by colour and
+    /// a legend, instead of by what is being measured.
     @ViewBuilder
-    private func chart(_ stats: [RouteRideStats]) -> some View {
-        Chart(stats) { s in
-            switch metric {
-            case .bumpiness:
-                LineMark(x: .value("Ride", s.startedAt), y: .value("Average g", s.averageBumpiness))
-                    .foregroundStyle(.green)
-                PointMark(x: .value("Ride", s.startedAt), y: .value("Average g", s.averageBumpiness))
-                    .foregroundStyle(settings.color(for: s.averageBumpiness))
-                    .symbolSize(24)
-            case .points:
-                if let p = s.points {
-                    BarMark(x: .value("Ride", s.startedAt, unit: .day), y: .value("Points", p))
-                        .foregroundStyle(.yellow)
+    private func chart(_ stats: [RouteRideStats], split: Bool) -> some View {
+        if split {
+            Chart(stats) { s in
+                let way = PlottableValue.value("Direction", s.routeName)
+                switch metric {
+                case .bumpiness:
+                    LineMark(x: .value("Ride", s.startedAt), y: .value("Average g", s.averageBumpiness))
+                        .foregroundStyle(by: way)
+                    PointMark(x: .value("Ride", s.startedAt), y: .value("Average g", s.averageBumpiness))
+                        .foregroundStyle(by: way)
+                        .symbolSize(18)
+                case .points:
+                    if let p = s.points {
+                        BarMark(x: .value("Ride", s.startedAt, unit: .day), y: .value("Points", p))
+                            .foregroundStyle(by: way)
+                    }
+                case .time:
+                    LineMark(x: .value("Ride", s.startedAt), y: .value("Minutes", s.duration / 60))
+                        .foregroundStyle(by: way)
+                    PointMark(x: .value("Ride", s.startedAt), y: .value("Minutes", s.duration / 60))
+                        .foregroundStyle(by: way)
+                        .symbolSize(18)
+                case .reports:
+                    BarMark(x: .value("Ride", s.startedAt, unit: .day), y: .value("Reports", s.reports))
+                        .foregroundStyle(by: way)
                 }
-            case .time:
-                LineMark(x: .value("Ride", s.startedAt), y: .value("Minutes", s.duration / 60))
-                    .foregroundStyle(.blue)
-                PointMark(x: .value("Ride", s.startedAt), y: .value("Minutes", s.duration / 60))
-                    .foregroundStyle(.blue)
-                    .symbolSize(18)
-            case .reports:
-                BarMark(x: .value("Ride", s.startedAt, unit: .day), y: .value("Reports", s.reports))
-                    .foregroundStyle(.purple)
             }
+            .chartForegroundStyleScale(domain: shownRoutes.compactMap { directionNames[$0.id] }, range: [Color.blue, Color.orange])
+            .chartYAxisLabel(yLabel)
+        } else {
+            Chart(stats) { s in
+                switch metric {
+                case .bumpiness:
+                    LineMark(x: .value("Ride", s.startedAt), y: .value("Average g", s.averageBumpiness))
+                        .foregroundStyle(.green)
+                    PointMark(x: .value("Ride", s.startedAt), y: .value("Average g", s.averageBumpiness))
+                        .foregroundStyle(settings.color(for: s.averageBumpiness))
+                        .symbolSize(24)
+                case .points:
+                    if let p = s.points {
+                        BarMark(x: .value("Ride", s.startedAt, unit: .day), y: .value("Points", p))
+                            .foregroundStyle(.yellow)
+                    }
+                case .time:
+                    LineMark(x: .value("Ride", s.startedAt), y: .value("Minutes", s.duration / 60))
+                        .foregroundStyle(.blue)
+                    PointMark(x: .value("Ride", s.startedAt), y: .value("Minutes", s.duration / 60))
+                        .foregroundStyle(.blue)
+                        .symbolSize(18)
+                case .reports:
+                    BarMark(x: .value("Ride", s.startedAt, unit: .day), y: .value("Reports", s.reports))
+                        .foregroundStyle(.purple)
+                }
+            }
+            .chartYAxisLabel(yLabel)
         }
-        .chartYAxisLabel(yLabel)
     }
 
     private var yLabel: String {
@@ -335,13 +543,18 @@ struct RouteDetailView: View {
         }
     }
 
-    private func rideRow(_ s: RouteRideStats) -> some View {
+    private func rideRow(_ s: RouteRideStats, showsRoute: Bool) -> some View {
         HStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 5)
                 .fill(settings.color(for: s.averageBumpiness))
                 .frame(width: 6, height: 40)
             VStack(alignment: .leading, spacing: 3) {
-                Text(Formatters.dateTime(s.startedAt)).font(.callout.weight(.medium))
+                HStack(spacing: 6) {
+                    Text(Formatters.dateTime(s.startedAt)).font(.callout.weight(.medium))
+                    if showsRoute {
+                        Text(s.routeName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 HStack(spacing: 10) {
                     Label(Formatters.duration(s.duration), systemImage: "clock")
                     Label(String(format: "%.2f g", s.averageBumpiness), systemImage: "waveform.path")
@@ -365,43 +578,68 @@ struct RouteDetailView: View {
         .contentShape(Rectangle())
     }
 
+    /// The menu acts on the one route being shown. With both shown there
+    /// is no one route to rename or delete, so it only offers to unpair.
     private var menu: some View {
         Menu {
-            Button {
-                newName = route?.name ?? ""
-                renaming = true
-            } label: { Label("Rename", systemImage: "pencil") }
-
-            if route?.reference != nil {
+            if let route {
                 Button {
-                    Task { await findMatches() }
-                } label: { Label("Add Matching Rides", systemImage: "sparkle.magnifyingglass") }
-                    .disabled(searching)
-            }
+                    newName = route.name
+                    renaming = true
+                } label: { Label("Rename", systemImage: "pencil") }
 
-            let others = routeStore.routes.filter { $0.id != routeID }
-            if !others.isEmpty {
-                Menu {
-                    ForEach(others) { other in
-                        Button(other.name) {
-                            routeStore.merge(routeID, into: other.id)
-                            dismiss()
+                if route.reference != nil {
+                    Button {
+                        Task { await findMatches(route.id) }
+                    } label: { Label("Add Matching Rides", systemImage: "sparkle.magnifyingglass") }
+                        .disabled(searching)
+                }
+
+                let others = routeStore.routes.filter { $0.id != route.id }
+                if !others.isEmpty {
+                    Menu {
+                        ForEach(others) { other in
+                            Button(other.name) {
+                                routeStore.merge(route.id, into: other.id)
+                                leave(route.id)
+                            }
                         }
-                    }
-                } label: { Label("Merge Into…", systemImage: "arrow.triangle.merge") }
+                    } label: { Label("Merge Into…", systemImage: "arrow.triangle.merge") }
+                }
             }
 
-            Divider()
-            Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete Route", systemImage: "trash") }
+            if let pair {
+                let other = route.map { $0.id == pair.0.id ? pair.1 : pair.0 }
+                Button {
+                    routeStore.unpair(routeID)
+                    picked = nil
+                } label: {
+                    Label(other.map { "Unpair from “\(directionNames[$0.id] ?? $0.name)”" } ?? "Unpair", systemImage: "minus.circle")
+                }
+            } else if let route {
+                let candidates = routeStore.pairCandidates(for: route.id)
+                if !candidates.isEmpty {
+                    Menu {
+                        ForEach(candidates) { other in
+                            Button(other.name) { routeStore.pair(route.id, with: other.id) }
+                        }
+                    } label: { Label("Pair With…", systemImage: "arrow.left.arrow.right") }
+                }
+            }
+
+            if route != nil {
+                Divider()
+                Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete Route", systemImage: "trash") }
+            }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
     }
 
-    private func findMatches() async {
+    private func findMatches(_ id: UUID) async {
         searching = true
         searchResult = nil
-        let added = await routeStore.addMatchingRides(to: routeID, among: rideStore.rides, reading: rideStore)
+        let added = await routeStore.addMatchingRides(to: id, among: rideStore.rides, reading: rideStore)
         searching = false
         searchResult = added == 0 ? "No more rides match this route." : "Added \(added) ride\(added == 1 ? "" : "s")."
     }
@@ -411,19 +649,29 @@ struct RouteDetailView: View {
     private func loadServerStats() async {
         #if DEBUG
         // Render the sections from a saved server answer (simulator).
-        if let path = ProcessInfo.processInfo.environment["BUMPYRIDE_ROUTE_STATS_FILE"],
+        if let route, let path = ProcessInfo.processInfo.environment["BUMPYRIDE_ROUTE_STATS_FILE"],
            let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
             serverStats = RouteStatsData.decode(data)
+            serverStatsRoute = route.id
             return
         }
         #endif
-        guard webAccount.isConnected else {
+        // One route's statistics. A pair's two directions together need
+        // bumpyride.me to work them out as one (docs/ROUTE_PAIRS_WEB_HANDOFF.md);
+        // until it does, both-together shows the phone's own figures only.
+        guard webAccount.isConnected, let route else {
             serverStats = nil
+            serverStatsRoute = nil
             return
+        }
+        if serverStatsRoute != route.id {
+            serverStats = nil
+            serverStatsRoute = nil
         }
         for attempt in 0..<2 {
             do {
-                serverStats = try await webAccount.fetchRouteStats(routeId: routeID)
+                serverStats = try await webAccount.fetchRouteStats(routeId: route.id)
+                serverStatsRoute = route.id
                 return
             } catch WebSyncClient.ClientError.http(status: 404) {
                 // Not on the server yet: a route made or changed a moment
@@ -441,9 +689,11 @@ struct RouteDetailView: View {
     /// a hundred rides, so ask for the missing ones a few at a time rather
     /// than all at once.
     private func loadScores() async {
-        guard webAccount.isConnected, let route else { return }
-        // v2.4 T2: one call for the whole route.
-        await rideScoreCache.requestScores(for: route.rideIDs)
+        guard webAccount.isConnected else { return }
+        // v2.4 T2: one call for the whole route (or a pair's two).
+        let rides = shownRoutes.flatMap(\.rideIDs)
+        guard !rides.isEmpty else { return }
+        await rideScoreCache.requestScores(for: rides)
     }
 }
 

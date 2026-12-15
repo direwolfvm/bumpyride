@@ -127,6 +127,69 @@ final class RouteStore {
         routes.first { $0.rideIDs.contains(rideID) }
     }
 
+    // MARK: - Pairs (v2.4 T4)
+
+    /// The route paired with this one, if they are paired: each has to
+    /// name the other.
+    func partner(of routeID: UUID?) -> RideRoute? {
+        guard let mine = route(routeID), let other = route(mine.pairedRouteID),
+              other.id != mine.id, other.pairedRouteID == mine.id else { return nil }
+        return other
+    }
+
+    /// Two routes can be paired when one runs the other way: it starts
+    /// where the other ends, and ends where the other starts.
+    func canPair(_ a: RideRoute, _ b: RideRoute) -> Bool {
+        guard a.id != b.id, let pathA = a.reference, let pathB = b.reference else { return false }
+        return pathA.isReverse(of: pathB)
+    }
+
+    /// The routes this one could be paired with: unpaired, and running the
+    /// other way. Best first: the one sharing the most ground.
+    func pairCandidates(for routeID: UUID) -> [RideRoute] {
+        guard let mine = route(routeID), let path = mine.reference else { return [] }
+        return pairCandidates(for: path, excluding: routeID)
+    }
+
+    /// The same, for a path that isn't a route yet (the New Route sheet).
+    func pairCandidates(for path: RouteSignature, excluding routeID: UUID? = nil) -> [RideRoute] {
+        routes
+            .filter { $0.id != routeID && partner(of: $0.id) == nil }
+            .compactMap { route in route.reference.map { (route, $0) } }
+            .filter { $0.1.isReverse(of: path) }
+            .sorted { $0.1.overlap(with: path) > $1.1.overlap(with: path) }
+            .map(\.0)
+    }
+
+    /// Pair two routes. Either one's earlier pairing ends. Their rides stay
+    /// where they are: a pair is two routes shown together, not one route.
+    func pair(_ a: UUID, with b: UUID) {
+        guard let first = route(a), let second = route(b), canPair(first, second) else { return }
+        for i in routes.indices where [a, b].contains(routes[i].pairedRouteID) || [a, b].contains(routes[i].id) {
+            routes[i].pairedRouteID = nil
+        }
+        if let i = routes.firstIndex(where: { $0.id == a }) { routes[i].pairedRouteID = b }
+        if let i = routes.firstIndex(where: { $0.id == b }) { routes[i].pairedRouteID = a }
+        save()
+        Self.log.info("routes: paired \"\(first.name)\" with \"\(second.name)\"")
+    }
+
+    func unpair(_ routeID: UUID) {
+        guard unlink(routeID) else { return }
+        save()
+    }
+
+    /// Clear this route's link and any link to it. True if anything changed.
+    @discardableResult
+    private func unlink(_ routeID: UUID) -> Bool {
+        var changed = false
+        for i in routes.indices where routes[i].pairedRouteID == routeID || (routes[i].id == routeID && routes[i].pairedRouteID != nil) {
+            routes[i].pairedRouteID = nil
+            changed = true
+        }
+        return changed
+    }
+
     /// Every ride that is on some route.
     var assignedRideIDs: Set<UUID> {
         Set(routes.flatMap(\.rideIDs))
@@ -195,17 +258,20 @@ final class RouteStore {
     /// Delete the route. Its rides are untouched; they are simply no
     /// longer on a route.
     func delete(_ routeID: UUID) {
+        unlink(routeID)
         routes.removeAll { $0.id == routeID }
         save()
     }
 
     /// Move every ride of one route onto another and delete the first. The
-    /// surviving route keeps its own defining path.
+    /// surviving route keeps its own defining path, and its own pairing;
+    /// the deleted route's pairing ends with it.
     func merge(_ sourceID: UUID, into targetID: UUID) {
         guard sourceID != targetID, let source = route(sourceID),
               let t = routes.firstIndex(where: { $0.id == targetID }) else { return }
         let have = Set(routes[t].rideIDs)
         routes[t].rideIDs.append(contentsOf: source.rideIDs.filter { !have.contains($0) })
+        unlink(sourceID)
         routes.removeAll { $0.id == sourceID }
         save()
     }

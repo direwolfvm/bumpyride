@@ -99,6 +99,15 @@ nonisolated struct RouteSignature: Codable, Hashable, Sendable {
             && Self.distance(endLatitude, endLongitude, other.endLatitude, other.endLongitude) < Self.endpointMeters
             && overlap(with: other) >= Self.minimumOverlap
     }
+
+    /// v2.4 T4: the other path runs the other way: it starts where this
+    /// one ends and ends where this one starts. The ground between is not
+    /// compared, because the way home is often on different streets (one-
+    /// way pairs, a different bridge ramp) and is still the way home.
+    func isReverse(of other: RouteSignature) -> Bool {
+        Self.distance(startLatitude, startLongitude, other.endLatitude, other.endLongitude) < Self.endpointMeters
+            && Self.distance(endLatitude, endLongitude, other.startLatitude, other.startLongitude) < Self.endpointMeters
+    }
 }
 
 /// A named route and the rides on it.
@@ -113,6 +122,11 @@ nonisolated struct RideRoute: Codable, Identifiable, Hashable, Sendable {
     var reference: RouteSignature?
     /// A ride is on at most one route.
     var rideIDs: [UUID] = []
+    /// v2.4 T4: the route that runs the other way (the ride home, for the
+    /// ride in), when the rider has paired them. Each of the two names the
+    /// other; a link only one side holds counts as no link (`pairs`).
+    /// Absent from the file when nil.
+    var pairedRouteID: UUID?
 }
 
 extension RideRoute {
@@ -163,8 +177,12 @@ extension RideRoute {
             }
             var merged = theirs
             var removed = Set<UUID>()
+            // The pair link, like the name: this phone's if it changed
+            // it, otherwise the server's.
+            merged.pairedRouteID = theirs.pairedRouteID ?? mine.pairedRouteID
             if let was = baseByID[theirs.id] {
                 if mine.name != was.name { merged.name = mine.name }
+                merged.pairedRouteID = mine.pairedRouteID != was.pairedRouteID ? mine.pairedRouteID : theirs.pairedRouteID
                 removed = Set(was.rideIDs).subtracting(mine.rideIDs).union(Set(was.rideIDs).subtracting(theirs.rideIDs))
             }
             // With no common ancestor (a first sync, or after the server
@@ -192,7 +210,46 @@ extension RideRoute {
                 return placed.insert(ride).inserted
             }
         }
+        return withMutualPairs(out)
+    }
+
+    /// Drop every pair link that isn't held by both routes. Two devices
+    /// can each pair a route with a different partner, and a paired route
+    /// can be deleted on one of them; what is left after a merge is only
+    /// the links both ends agree on.
+    static func withMutualPairs(_ routes: [RideRoute]) -> [RideRoute] {
+        let linkByID = Dictionary(routes.map { ($0.id, $0.pairedRouteID) }, uniquingKeysWith: { a, _ in a })
+        var out = routes
+        for i in out.indices {
+            guard let partner = out[i].pairedRouteID else { continue }
+            if partner == out[i].id || linkByID[partner] != .some(.some(out[i].id)) { out[i].pairedRouteID = nil }
+        }
         return out
+    }
+
+    /// What to call a pair's two routes where there is little room (a
+    /// switch, a chart legend): their names without the words both begin
+    /// or end with. "Home To Work - River Trail" and "Work To Home -
+    /// River Trail" become "Home To Work" and "Work To Home". Names with
+    /// nothing in common, or nothing left, are returned as they are; two
+    /// identical names get a number.
+    static func shortNames(_ a: String, _ b: String) -> (String, String) {
+        guard a != b else { return (a + " 1", b + " 2") }
+        var first = a.split(separator: " "), second = b.split(separator: " ")
+        while let x = first.last, let y = second.last, x == y { first.removeLast(); second.removeLast() }
+        while let x = first.first, let y = second.first, x == y { first.removeFirst(); second.removeFirst() }
+        // A separator left dangling by the cut: "Home To Work -".
+        let edges = CharacterSet(charactersIn: " -–—:·,/()|")
+        let shortA = first.joined(separator: " ").trimmingCharacters(in: edges)
+        let shortB = second.joined(separator: " ").trimmingCharacters(in: edges)
+        return shortA.isEmpty || shortB.isEmpty ? (a, b) : (shortA, shortB)
+    }
+
+    /// The order a pair is shown in, the same on every device: the older
+    /// route first.
+    static func inPairOrder(_ a: RideRoute, _ b: RideRoute) -> (RideRoute, RideRoute) {
+        if a.createdAt != b.createdAt { return a.createdAt < b.createdAt ? (a, b) : (b, a) }
+        return a.id.uuidString < b.id.uuidString ? (a, b) : (b, a)
     }
 }
 
@@ -211,8 +268,12 @@ nonisolated struct RouteRideStats: Identifiable, Hashable, Sendable {
     /// Nil while loading, or when the ride earned none (pocket mode,
     /// sharing off, never synced).
     let points: Int?
+    /// The route the ride is on: which way it went, when a pair's rides
+    /// are shown together.
+    let routeName: String
 
-    init(_ ride: RideSummary, points: Int?) {
+    init(_ ride: RideSummary, points: Int?, routeName: String = "") {
+        self.routeName = routeName
         id = ride.id
         title = ride.title
         startedAt = ride.startedAt

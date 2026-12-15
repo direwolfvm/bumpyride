@@ -3,7 +3,9 @@ import SwiftUI
 // v2.4 T1: Debug-only. Opens a route screen at launch so it can be rendered
 // and screenshotted in the simulator:
 //
-//   SIMCTL_CHILD_BUMPYRIDE_ROUTE_SCREEN=list|detail|create|ride
+//   SIMCTL_CHILD_BUMPYRIDE_ROUTE_SCREEN=list|detail|both|create|ride
+//
+// `both` is `detail` opened on a pair's two directions together.
 //
 // Same idea as CityReportingDebugCover. In Release this does nothing.
 struct RouteDebugCover: ViewModifier {
@@ -18,7 +20,7 @@ struct RouteDebugCover: ViewModifier {
     @State private var screen = ProcessInfo.processInfo.environment["BUMPYRIDE_ROUTE_SCREEN"]
     @State private var ride: Ride?
 
-    private var covers: Bool { screen == "detail" || (screen == "create" && ride != nil) }
+    private var covers: Bool { screen == "detail" || screen == "both" || (screen == "create" && ride != nil) }
 
     func body(content: Content) -> some View {
         content
@@ -47,7 +49,8 @@ struct RouteDebugCover: ViewModifier {
                 } else if let route = routes.routes.max(by: { $0.rideIDs.count < $1.rideIDs.count }) {
                     NavigationStack {
                         RouteDetailView(routeID: route.id, routeStore: routes, rideStore: store, appState: appState,
-                                        settings: settings, webAccount: webAccount, rideScoreCache: rideScoreCache)
+                                        settings: settings, webAccount: webAccount, rideScoreCache: rideScoreCache,
+                                        startOnBoth: screen == "both")
                     }
                 }
             }
