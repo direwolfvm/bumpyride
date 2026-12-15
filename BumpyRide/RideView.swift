@@ -44,6 +44,23 @@ struct RideView: View {
     /// v2.4 R1: city reporting. Drives the one-tap offer under the Undo
     /// banners and the report list on a ride's summary.
     var cityReports: CityReportStore
+    /// v2.4 T1: routes. The save card suggests one; a ride's summary shows
+    /// and changes which it is on.
+    var routes: RouteStore
+    /// What the save card's Route row is set to.
+    @State private var saveRouteChoice: SaveRouteChoice = .none
+    /// The route the saved ride's path matched, if any (for the caption).
+    @State private var suggestedRouteID: UUID?
+    /// A ride whose New Route sheet is up.
+    @State private var routeCreationRide: Ride?
+    /// Chosen "New route…" on the save card; presented once it closes.
+    @State private var routeAfterSave: Ride?
+
+    private enum SaveRouteChoice: Hashable {
+        case none
+        case existing(UUID)
+        case new
+    }
 
     @State private var showingSaveSheet: Bool = false
     @State private var pendingRide: Ride?
@@ -283,7 +300,18 @@ struct RideView: View {
                     onLoadedChange: { scrubIndex = 0; windowStart = 0; windowEnd = 1 },
                     onDisappearAction: { }
                 ))
-                .sheet(isPresented: $showingSaveSheet, onDismiss: { pendingRide = nil }) { saveSheet }
+                .sheet(isPresented: $showingSaveSheet, onDismiss: {
+                    pendingRide = nil
+                    // One sheet at a time: the New Route sheet goes up once
+                    // the save card is fully down.
+                    if let ride = routeAfterSave {
+                        routeAfterSave = nil
+                        routeCreationRide = ride
+                    }
+                }) { saveSheet }
+                .sheet(item: $routeCreationRide) { ride in
+                    RouteCreateSheet(ride: ride, routeStore: routes, rideStore: store)
+                }
                 // v2.0 Q2: the editor is a dedicated full-screen surface
                 // (map preview + range selection need the room a sheet
                 // doesn't give), entered from the ellipsis menu so the
@@ -371,6 +399,10 @@ struct RideView: View {
     /// on-disk journal).
     private func presentSaveSheet(for ride: Ride) {
         pendingRide = ride
+        // v2.4 T1: if this ride's path is one of the rider's routes, the
+        // save card starts with that route chosen.
+        suggestedRouteID = routes.suggestion(for: ride)?.id
+        saveRouteChoice = suggestedRouteID.map { .existing($0) } ?? .none
         editableTitle = ride.title
         let detection = MountStyleDetector.analyze(ride)
         pendingMountDetection = detection
@@ -1454,6 +1486,10 @@ struct RideView: View {
             rideScoreRow(for: ride)
                 .padding(.horizontal)
 
+            // v2.4 T1: which route this ride is on, and a menu to change it.
+            RideRouteRow(rideID: ride.id, routeStore: routes) { routeCreationRide = ride }
+                .padding(.horizontal)
+
             // v2.4 R1: this ride's city reports, sent and waiting. Nothing
             // renders for a ride that has none.
             CityReportsCard(store: cityReports, eventIDs: Self.reportableEventIDs(of: ride))
@@ -2480,6 +2516,29 @@ struct RideView: View {
                     Text("BumpyRide reads the 1–3 Hz cadence band against the 3+ Hz bump band and tags the ride accordingly. If pocket: the saved bumpiness gets recomputed through a 3 Hz high-pass before storage. You can edit the tag from the saved ride's menu later.")
                 }
 
+                // v2.4 T1
+                Section {
+                    Picker("Route", selection: $saveRouteChoice) {
+                        Text("None").tag(SaveRouteChoice.none)
+                        ForEach(routes.routes) { route in
+                            Text(route.name).tag(SaveRouteChoice.existing(route.id))
+                        }
+                        Text("New route…").tag(SaveRouteChoice.new)
+                    }
+                } header: {
+                    Text("Route")
+                } footer: {
+                    if let suggested = routes.route(suggestedRouteID) {
+                        Text(saveRouteChoice == .existing(suggested.id)
+                             ? "This ride follows “\(suggested.name)”, so it's been picked for you. Change it if that's wrong."
+                             : "This ride follows “\(suggested.name)”.")
+                    } else if saveRouteChoice == .new {
+                        Text("You'll name the route after saving.")
+                    } else if routes.routes.isEmpty {
+                        Text("Choose New route to start comparing rides on the same path.")
+                    }
+                }
+
                 if let ride = pendingRide {
                     Section("Summary") {
                         LabeledContent("Distance", value: Formatters.distance(ride.distanceMeters))
@@ -2531,6 +2590,12 @@ struct RideView: View {
                             )
                             store.save(ride)
                             appState.loadedRide = ride
+                            // v2.4 T1
+                            switch saveRouteChoice {
+                            case .existing(let id): routes.add(ride.id, to: id)
+                            case .new: routeAfterSave = ride
+                            case .none: break
+                            }
                         }
                         showingSaveSheet = false
                         recorder.reset()

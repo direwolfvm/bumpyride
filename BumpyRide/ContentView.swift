@@ -55,6 +55,8 @@ struct ContentView: View {
     /// v2.4 R1: city reporting — setups, contact details, and every report
     /// from offer to case number.
     @State private var cityReports: CityReportStore
+    /// v2.4 T1: the rider's routes and which rides are on them.
+    @State private var routes: RouteStore
 
     /// Owns the app's single `HKHealthStore` and tracks user
     /// authorization for the Apple Health integration.  Read by the
@@ -137,6 +139,13 @@ struct ContentView: View {
         // lifetime; MXMetricManager keeps a strong reference too.
         _energyMetrics = State(initialValue: EnergyMetricsCollector(directory: cloud.ridesDirectoryURL))
         let store = RideStore(directoryURL: cloud.ridesDirectoryURL)
+        // v2.4 T1: routes sit beside the rides (so iCloud carries them to
+        // the rider's other devices) in their own folder, never inside a
+        // ride file. The path signatures are a cache and stay on this phone.
+        let routes = RouteStore(
+            directory: cloud.ridesDirectoryURL.deletingLastPathComponent().appendingPathComponent("Routes", isDirectory: true),
+            cacheDirectory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Routes", isDirectory: true))
         let webAccount = WebAccount()
         let queue = SyncQueue()
         let ledger = SyncLedger()
@@ -206,6 +215,7 @@ struct ContentView: View {
         _recorder = State(initialValue: recorder)
         _weatherCoordinator = State(initialValue: weather)
         _cityReports = State(initialValue: cityReports)
+        _routes = State(initialValue: routes)
         _watchCoordinator = State(initialValue: watchCoordinator)
         _watchLaunchCoordinator = State(initialValue: watchLaunchCoordinator)
         _appState = State(initialValue: appState)
@@ -227,7 +237,8 @@ struct ContentView: View {
                 healthKitExporter: healthKitExporter,
                 weatherCoordinator: weatherCoordinator,
                 bumpMap: bumpMap,
-                cityReports: cityReports
+                cityReports: cityReports,
+                routes: routes
             )
             .tabItem { Label("Ride", systemImage: "bicycle") }
             .tag(AppState.Tab.ride)
@@ -238,7 +249,8 @@ struct ContentView: View {
                 settings: settings,
                 syncCoordinator: syncCoordinator,
                 webAccount: webAccount,
-                rideScoreCache: rideScoreCache
+                rideScoreCache: rideScoreCache,
+                routes: routes
             )
             .tabItem { Label("Saved", systemImage: "list.bullet.rectangle") }
             // Badge shows only user-initiated unsynced rides — not the backfill
@@ -278,6 +290,8 @@ struct ContentView: View {
             .tag(AppState.Tab.settings)
         }
         .modifier(CityReportingDebugCover(store: cityReports, settings: settings))
+        .modifier(RouteDebugCover(routes: routes, store: store, appState: appState, settings: settings,
+                                  webAccount: webAccount, rideScoreCache: rideScoreCache))
         .sheet(isPresented: $showingIntro) {
             // Dismissing the sheet through Get Started flips both flags
             // together — hasSeenIntro persists across launches so we never show
@@ -410,6 +424,9 @@ struct ContentView: View {
                 // place (and refresh its disk cache) so the next ride's
                 // purple overlay is current without re-reading the library.
                 bumpMap.noteRideSaved(ride, rides: store.rides)
+                // v2.4 T1: a new or edited ride's path, kept so it can be
+                // matched to a route without re-reading the ride.
+                routes.rideSaved(ride)
                 // v2.0 P1: recompute streams full rides off-main now.
                 Task { await calibration.recompute(summaries: store.rides, store: store) }
                 // Auto-export to Apple Health.  Gated on three things
@@ -456,6 +473,7 @@ struct ContentView: View {
             store.onRideDeleted = { id in
                 syncCoordinator.remove(id)
                 syncLedger.forget(id)
+                routes.rideDeleted(id)
                 Task { await calibration.recompute(summaries: store.rides, store: store) }
             }
             // Recompute on launch in case rides were added on another device and
@@ -580,6 +598,8 @@ struct ContentView: View {
             // keeps the flag correct after any system reset).
             applyScreenWakePolicy()
             guard newPhase == .active else { return }
+            // v2.4 T1: another device may have changed the routes file.
+            routes.reload()
             Task { @MainActor in
                 await watchLaunchCoordinator.considerLaunchingWatchApp()
             }

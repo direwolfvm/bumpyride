@@ -17,6 +17,17 @@ struct SavedRidesView: View {
     /// score lazily as they scroll into view; the cache persists across
     /// launches so a settled list renders with no fetches at all.
     @Bindable var rideScoreCache: RideScoreCache
+    /// v2.4 T1
+    var routes: RouteStore
+
+    /// v2.4 T1: the list by date (as always) or grouped into routes.
+    /// Remembered, since a rider who thinks in routes wants to land there.
+    @AppStorage("savedRidesGrouping") private var grouping: Grouping = .date
+
+    private enum Grouping: String, CaseIterable {
+        case date = "By Date"
+        case route = "By Route"
+    }
 
     var body: some View {
         NavigationStack {
@@ -40,8 +51,11 @@ struct SavedRidesView: View {
                         description: Text("Record a ride in the Ride tab and save it here.")
                     )
                     }
+                } else if grouping == .route {
+                    routesList
                 } else {
                     List {
+                        groupingPicker
                         ForEach(store.rides) { ride in
                             Button {
                                 // v2.0 P1: rows are summaries; the
@@ -89,6 +103,116 @@ struct SavedRidesView: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: - By route (v2.4 T1)
+
+    /// The By Date / By Route switch, as the first row of whichever list is
+    /// showing, so it scrolls with the rides and leaves the title alone.
+    private var groupingPicker: some View {
+        Section {
+            Picker("Group rides", selection: $grouping) {
+                ForEach(Grouping.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    /// Routes, busiest first, then everything that isn't on one.
+    private var routesList: some View {
+        let byID = Dictionary(uniqueKeysWithValues: store.rides.map { ($0.id, $0) })
+        let assigned = routes.assignedRideIDs
+        let unassigned = store.rides.filter { !assigned.contains($0.id) }
+        return List {
+            groupingPicker
+            if routes.routes.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("No routes yet", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                            .font(.headline)
+                        Text("Open a ride you take often and choose Route › Save as New Route. BumpyRide can then find your other rides on it, and compare them ride by ride.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 4)
+                }
+            } else {
+                Section("Routes") {
+                    ForEach(routes.routes.sorted { $0.rideIDs.count > $1.rideIDs.count }) { route in
+                        NavigationLink {
+                            RouteDetailView(routeID: route.id, routeStore: routes, rideStore: store,
+                                            appState: appState, settings: settings,
+                                            webAccount: webAccount, rideScoreCache: rideScoreCache)
+                        } label: {
+                            routeRow(route, rides: route.rideIDs.compactMap { byID[$0] })
+                        }
+                    }
+                }
+            }
+            if !unassigned.isEmpty {
+                Section {
+                    NavigationLink {
+                        List {
+                            ForEach(unassigned) { ride in rideButton(ride) }
+                        }
+                        .navigationTitle("Not on a Route")
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        HStack {
+                            Text("Not on a route")
+                            Spacer()
+                            Text("\(unassigned.count)").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func routeRow(_ route: RideRoute, rides: [RideSummary]) -> some View {
+        let average = rides.isEmpty ? 0 : rides.reduce(0) { $0 + $1.averageBumpiness } / Double(rides.count)
+        let typical = rides.map(\.distanceMeters).sorted().dropFirst(rides.count / 2).first
+        let last = rides.map(\.startedAt).max()
+        return HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(rides.isEmpty ? Color.secondary.opacity(0.3) : settings.color(for: average))
+                .frame(width: 8, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(route.name).font(.headline).lineLimit(1)
+                HStack(spacing: 8) {
+                    Text("\(rides.count) ride\(rides.count == 1 ? "" : "s")")
+                    if let typical {
+                        Text("·")
+                        Text(Formatters.distance(typical))
+                    }
+                    if let last {
+                        Text("·")
+                        Text(last, format: .dateTime.month(.abbreviated).day())
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// A ride row that opens the ride, as in the by-date list.
+    private func rideButton(_ ride: RideSummary) -> some View {
+        Button {
+            let id = ride.id
+            Task {
+                if let full = await store.fullRide(id: id) { appState.open(full) }
+            }
+        } label: {
+            rideRow(ride)
+        }
+        .buttonStyle(.plain)
+        .task(id: ride.id) {
+            if webAccount.isConnected { rideScoreCache.requestScore(for: ride.id) }
         }
     }
 
