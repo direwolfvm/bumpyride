@@ -806,6 +806,22 @@ actor WebSyncClient {
         }
     }
 
+    /// `GET /api/me/routes/{id}/stats` (v2.4 T3). 404: the route isn't
+    /// on the server for this account (not synced yet, usually). Nil: an
+    /// answer in a version this app doesn't know how to read.
+    func getRouteStats(routeId: UUID, token: String) async throws -> RouteStatsData? {
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/me/routes/\(routeId.uuidString)/stats"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, http) = try await perform(request)
+        switch http.statusCode {
+        case 200..<300: return RouteStatsData.decode(data)
+        case 401: throw ClientError.unauthorized
+        default: throw ClientError.http(status: http.statusCode)
+        }
+    }
+
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
             let (data, response) = try await session.data(for: request)

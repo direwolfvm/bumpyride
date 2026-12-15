@@ -105,6 +105,55 @@ Known limits:
   clear happened, and treats routes missing from the server as deleted.
   Rides are never affected.
 
+## Statistics from bumpyride.me (v2.4 T3)
+
+A connected rider's route page adds three sections from
+`GET /api/me/routes/{id}/stats` (contract:
+`docs/ROUTE_STATS_IOS_HANDOFF.md`; web side: bumpyride-web PR 109). The
+server has every ride's track and events in one place, so it can say
+what the phone would have to read a hundred ride files for.
+
+- **A typical ride**: the median time, the range most rides fall in
+  (10th to 90th percentile), and average speed. It says how many of the
+  route's rides the server has.
+- **What happens on this route**: each kind of event that has happened
+  (hard brakes, close calls, logged kinds, the rider's own labels), with
+  how many, on how many rides, and a rate in words ("3.5 per ride",
+  "about 1 ride in 4"). Rates count only rides recorded since the app
+  could log that kind. Hard brakes marked as false alarms are left out,
+  and the footer says how many.
+- **Along the route**: bumpiness from start to finish, the chosen kind
+  of event as dots above it, a map of the route coloured by bumpiness,
+  and up to five numbered places where that kind happened on at least
+  two rides.
+
+The figures at the top of the page and the ride-by-ride chart are still
+the phone's own, from every ride on the route, and need no account.
+
+The answer is fetched when the page opens and kept only while it is up
+(`RouteDetailView.serverStats`); nothing is written to disk. It holds
+the route's coordinates and the rider's labels. Any failure leaves the
+three sections off. A 404 (the route isn't on the server yet) is tried
+once more after four seconds, since a route just made is sent two
+seconds later. An answer whose `statsVersion` isn't 1 is not shown
+rather than shown wrongly.
+
+Screens: `docs/route-stats-screens.png`.
+
+Checked 2026-12-15 against bumpyride-web `main` (PR 109) run locally on
+a scratch database, with 31 real rides uploaded and both routes sent
+through the app's client (21 checks): the answer decodes; typical,
+fastest and slowest time, average speed, hard-brake, close-call and
+every logged kind's totals equal the same figures worked out from the
+ride files; rates are total over rides counted; the line runs from the
+route's start to its end; another account and an unknown route get 404;
+a bad token 401; a newer `statsVersion` is not shown. The page was then
+rendered in the simulator from that answer, scrolled, and the kind
+picker used. Not checked: the fetch inside the running app with a real
+account (the simulator read the saved answer from a file). Production
+was checked only without a token: once PR 109 was deployed the address
+answered 401.
+
 ## The routes file
 
 `routes.json`, and the body sent to bumpyride.me, is an array with ISO

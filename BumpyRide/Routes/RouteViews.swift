@@ -158,6 +158,9 @@ struct RouteDetailView: View {
     @State private var confirmingDelete = false
     @State private var searching = false
     @State private var searchResult: String?
+    /// v2.4 T3: this route's statistics from bumpyride.me, while the page
+    /// is up. Nil until (and unless) the server answers.
+    @State private var serverStats: RouteStatsData?
 
     enum Metric: String, CaseIterable, Identifiable {
         case bumpiness = "Bumpiness"
@@ -192,6 +195,9 @@ struct RouteDetailView: View {
                     description: Text("Add a ride from its summary, or look for matching rides from the menu."))
             } else {
                 Section { summary(totals) }
+                if let serverStats {
+                    RouteStatsSections(stats: serverStats, settings: settings)
+                }
                 if stats.count >= 2 {
                     Section {
                         Picker("Compare", selection: $metric) {
@@ -257,6 +263,7 @@ struct RouteDetailView: View {
             Text("The rides on it are kept. They just won't be on a route.")
         }
         .task(id: route?.rideIDs.count) { await loadScores() }
+        .task(id: route?.rideIDs.count) { await loadServerStats() }
     }
 
     // MARK: - Pieces
@@ -397,6 +404,37 @@ struct RouteDetailView: View {
         let added = await routeStore.addMatchingRides(to: routeID, among: rideStore.rides, reading: rideStore)
         searching = false
         searchResult = added == 0 ? "No more rides match this route." : "Added \(added) ride\(added == 1 ? "" : "s")."
+    }
+
+    /// v2.4 T3: ask bumpyride.me for this route's statistics. Any failure
+    /// just leaves those sections off; the page's own figures don't need it.
+    private func loadServerStats() async {
+        #if DEBUG
+        // Render the sections from a saved server answer (simulator).
+        if let path = ProcessInfo.processInfo.environment["BUMPYRIDE_ROUTE_STATS_FILE"],
+           let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+            serverStats = RouteStatsData.decode(data)
+            return
+        }
+        #endif
+        guard webAccount.isConnected else {
+            serverStats = nil
+            return
+        }
+        for attempt in 0..<2 {
+            do {
+                serverStats = try await webAccount.fetchRouteStats(routeId: routeID)
+                return
+            } catch WebSyncClient.ClientError.http(status: 404) {
+                // Not on the server yet: a route made or changed a moment
+                // ago is sent a couple of seconds later. One more try.
+                guard attempt == 0 else { return }
+                try? await Task.sleep(for: .seconds(4))
+                if Task.isCancelled { return }
+            } catch {
+                return
+            }
+        }
     }
 
     /// Points come from bumpyride.me one ride at a time. A route can hold
