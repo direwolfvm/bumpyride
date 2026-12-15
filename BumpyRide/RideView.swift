@@ -41,6 +41,9 @@ struct RideView: View {
     /// "visited cells" overlay (v1.7 K21).  Same store the Bump Map tab
     /// renders; here we only read `grid` + `dataVersion`.
     @Bindable var bumpMap: BumpMapStore
+    /// v2.4 R1: city reporting. Drives the one-tap offer under the Undo
+    /// banners and the report list on a ride's summary.
+    var cityReports: CityReportStore
 
     @State private var showingSaveSheet: Bool = false
     @State private var pendingRide: Ride?
@@ -688,6 +691,12 @@ struct RideView: View {
                     if let pendingEvent = pendingOtherEvent {
                         otherEventUndoBanner(for: pendingEvent)
                     }
+                    // v2.4 R1: the city-report offer for what was just
+                    // logged. Under the Undo banner, and outliving it: Undo
+                    // is 5 s, this stays long enough to tap at a light.
+                    if let offer = cityReports.draft(cityReports.offerID), offer.state != .dismissed {
+                        CityReportOfferBanner(store: cityReports, draft: offer)
+                    }
                 }
                 .padding(.horizontal)
                 // N6: let the block absorb the freed space in
@@ -696,6 +705,7 @@ struct RideView: View {
                 // Smooth slide-in/out for the banners.
                 .animation(.easeInOut(duration: 0.2), value: pendingCloseCall?.id)
                 .animation(.easeInOut(duration: 0.2), value: pendingOtherEvent?.id)
+                .animation(.easeInOut(duration: 0.2), value: cityReports.offerID)
             }
 
             controlButtons
@@ -1444,6 +1454,11 @@ struct RideView: View {
             rideScoreRow(for: ride)
                 .padding(.horizontal)
 
+            // v2.4 R1: this ride's city reports, sent and waiting. Nothing
+            // renders for a ride that has none.
+            CityReportsCard(store: cityReports, eventIDs: Self.reportableEventIDs(of: ride))
+                .padding(.horizontal)
+
             // Per-ride Apple Health row.  Three visual states — already
             // in Health (✓), currently exporting (spinner), or
             // not-yet-in-Health (Add button).  Hidden entirely on
@@ -1475,6 +1490,11 @@ struct RideView: View {
             healthExportError = nil
             scoreBreakdownExpanded = false
         }
+    }
+
+    /// Every event on a ride that a city report could hang off.
+    private static func reportableEventIDs(of ride: Ride) -> Set<UUID> {
+        Set((ride.closeCallEvents ?? []).map(\.id) + (ride.otherEvents ?? []).map(\.id))
     }
 
     /// "Points earned: N" row shown only when the per-ride score is

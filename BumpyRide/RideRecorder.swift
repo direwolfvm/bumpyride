@@ -147,6 +147,12 @@ final class RideRecorder {
     /// gets it even if no new fetch happens before Stop.  Wired by
     /// `ContentView`; nil in previews and leaves the seed out.
     @ObservationIgnored var freshWeather: ((CLLocation?) -> WeatherSample?)?
+    /// v2.4 R1: a report type was logged (or a close call just got its
+    /// category), for city reporting. Wired by `ContentView`; the recorder
+    /// knows nothing about what happens next.
+    @ObservationIgnored var onReportableEvent: ((CityReportableEvent) -> Void)?
+    /// The rider tapped Undo on one.
+    @ObservationIgnored var onReportableEventUndone: ((UUID) -> Void)?
     /// v1.7 J2: user-supplied categorizations of brake events that were
     /// detected and acknowledged during live recording.  Keyed by the
     /// brake event's `timestamp` (the peak-decel moment) because the
@@ -469,6 +475,12 @@ final class RideRecorder {
     func setCloseCallCategory(_ category: CloseCallCategory, for id: UUID) {
         guard let idx = closeCalls.firstIndex(where: { $0.id == id }) else { return }
         closeCalls[idx].category = category
+        let call = closeCalls[idx]
+        onReportableEvent?(CityReportableEvent(
+            id: call.id,
+            triggers: [.closeCall(category: nil), .closeCall(category: category.rawValue)],
+            typeLabel: "Close call (\(category.displayLabel.lowercased()))",
+            timestamp: call.timestamp, latitude: call.latitude, longitude: call.longitude))
     }
 
     @discardableResult
@@ -481,6 +493,9 @@ final class RideRecorder {
         )
         closeCalls.append(call)
         journal.appendCloseCall(call)
+        onReportableEvent?(CityReportableEvent(
+            id: call.id, triggers: [.closeCall(category: nil)], typeLabel: "Close call",
+            timestamp: call.timestamp, latitude: call.latitude, longitude: call.longitude))
         return call
     }
 
@@ -497,6 +512,7 @@ final class RideRecorder {
     func undoCloseCall(id: UUID) -> Bool {
         guard let idx = closeCalls.firstIndex(where: { $0.id == id }) else { return false }
         closeCalls.remove(at: idx)
+        onReportableEventUndone?(id)
         return true
     }
 
@@ -519,6 +535,10 @@ final class RideRecorder {
         )
         otherEvents.append(event)
         Self.log.info("logOtherEvent: \(kind) (custom=\(isCustom))")
+        onReportableEvent?(CityReportableEvent(
+            id: event.id, triggers: [isCustom ? .custom(kind: kind) : .builtin(kind: kind)],
+            typeLabel: event.displayName,
+            timestamp: event.timestamp, latitude: event.latitude, longitude: event.longitude))
         return event
     }
 
@@ -528,6 +548,7 @@ final class RideRecorder {
     func undoOtherEvent(id: UUID) -> Bool {
         guard let idx = otherEvents.firstIndex(where: { $0.id == id }) else { return false }
         otherEvents.remove(at: idx)
+        onReportableEventUndone?(id)
         return true
     }
 

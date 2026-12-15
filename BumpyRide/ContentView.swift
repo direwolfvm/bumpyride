@@ -52,6 +52,9 @@ struct ContentView: View {
     /// polling calls `refresh(near:)` at 1 Hz; the coordinator's
     /// freshness gate makes most calls no-ops.
     @State private var weatherCoordinator: WeatherCoordinator
+    /// v2.4 R1: city reporting — setups, contact details, and every report
+    /// from offer to case number.
+    @State private var cityReports: CityReportStore
 
     /// Owns the app's single `HKHealthStore` and tracks user
     /// authorization for the Apple Health integration.  Read by the
@@ -165,6 +168,11 @@ struct ContentView: View {
         let weather = WeatherCoordinator()
         weather.onObservation = { [weak recorder] sample in recorder?.noteWeather(sample) }
         recorder.freshWeather = { [weak weather] location in weather?.freshSample(near: location) }
+        // v2.4 R1: the recorder says what was logged; the reporting layer
+        // decides whether any of it is a city report.
+        let cityReports = CityReportStore(providers: [Alex311Provider()])
+        recorder.onReportableEvent = { [weak cityReports] event in cityReports?.eventLogged(event) }
+        recorder.onReportableEventUndone = { [weak cityReports] id in cityReports?.eventUndone(id) }
         // appState is constructed inline on its @State property; we
         // need an explicit reference for WatchCoordinator init too,
         // so promote it here.
@@ -197,6 +205,7 @@ struct ContentView: View {
         _healthKitExporter = State(initialValue: healthExporter)
         _recorder = State(initialValue: recorder)
         _weatherCoordinator = State(initialValue: weather)
+        _cityReports = State(initialValue: cityReports)
         _watchCoordinator = State(initialValue: watchCoordinator)
         _watchLaunchCoordinator = State(initialValue: watchLaunchCoordinator)
         _appState = State(initialValue: appState)
@@ -217,7 +226,8 @@ struct ContentView: View {
                 healthKitAuth: healthKitAuth,
                 healthKitExporter: healthKitExporter,
                 weatherCoordinator: weatherCoordinator,
-                bumpMap: bumpMap
+                bumpMap: bumpMap,
+                cityReports: cityReports
             )
             .tabItem { Label("Ride", systemImage: "bicycle") }
             .tag(AppState.Tab.ride)
@@ -261,11 +271,13 @@ struct ContentView: View {
                 cloudStorage: cloudStorage,
                 healthKitAuth: healthKitAuth,
                 healthKitExporter: healthKitExporter,
-                watchCoordinator: watchCoordinator
+                watchCoordinator: watchCoordinator,
+                cityReports: cityReports
             )
             .tabItem { Label("Settings", systemImage: "gear") }
             .tag(AppState.Tab.settings)
         }
+        .modifier(CityReportingDebugCover(store: cityReports, settings: settings))
         .sheet(isPresented: $showingIntro) {
             // Dismissing the sheet through Get Started flips both flags
             // together — hasSeenIntro persists across launches so we never show
@@ -503,6 +515,10 @@ struct ContentView: View {
                 syncCoordinator.backfillAll(rideIds: reprocessed)
                 syncCoordinator.kick()
             }
+            // v2.4 R1: confirm the city-reporting sign-in, refresh the
+            // city's form, and pick up any report a previous run left
+            // mid-flight. A no-op for riders who never set it up.
+            await cityReports.resume()
             // v2.3 C1: compress a batch of rides older than two weeks.  Last
             // in launch work, background priority, and a no-op in Low Power
             // Mode or on a warm phone — see `RideStore.compressOldRides`.

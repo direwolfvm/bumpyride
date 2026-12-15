@@ -21,6 +21,8 @@ struct SettingsView: View {
     /// section on `isPaired` — no point surfacing watch settings to
     /// users without a paired Apple Watch.
     @Bindable var watchCoordinator: WatchCoordinator
+    /// v2.4 R1
+    @Bindable var cityReports: CityReportStore
 
     /// Surfaces an inline error if the HealthKit auth request itself
     /// errored (entitlement missing, OS state weird).  Different from
@@ -202,6 +204,27 @@ struct SettingsView: View {
                     Text("Reportable Events")
                 } footer: {
                     Text("Event types you can log during a ride with the Log Event button. Built-in types contribute to the public maps on bumpyride.me (like close calls). Types you add here are private — they stay in your own account and never appear on public maps. Swipe to delete.")
+                }
+
+                // v2.4 R1: report what you log to the city, with one tap.
+                Section {
+                    NavigationLink {
+                        CityReportingSettingsView(store: cityReports, settings: settings)
+                    } label: {
+                        HStack {
+                            Label("City Reporting", systemImage: "building.columns")
+                            Spacer()
+                            if cityReports.openCount > 0 {
+                                Text("\(cityReports.openCount) waiting")
+                                    .font(.callout).foregroundStyle(.orange)
+                            } else if cityReports.providers.contains(where: \.isConnected) {
+                                Text(cityReports.setups.isEmpty ? "Connected" : "\(cityReports.setups.count) set up")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("Link the report types above to your city's 311 request types, then send a report with one tap while you ride. Alexandria, VA is supported through Alex311 Reborn.")
                 }
 
                 Section {
