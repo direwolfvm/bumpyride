@@ -404,12 +404,8 @@ struct RouteDetailView: View {
     /// than all at once.
     private func loadScores() async {
         guard webAccount.isConnected, let route else { return }
-        let missing = route.rideIDs.filter { rideScoreCache.entry(for: $0) == nil }
-        for (i, id) in missing.enumerated() {
-            rideScoreCache.requestScore(for: id)
-            if i % 6 == 5 { try? await Task.sleep(for: .milliseconds(250)) }
-            if Task.isCancelled { return }
-        }
+        // v2.4 T2: one call for the whole route.
+        await rideScoreCache.requestScores(for: route.rideIDs)
     }
 }
 

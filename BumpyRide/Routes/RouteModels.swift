@@ -115,6 +115,87 @@ nonisolated struct RideRoute: Codable, Identifiable, Hashable, Sendable {
     var rideIDs: [UUID] = []
 }
 
+extension RideRoute {
+    /// The routes file's bytes: what is written to disk and what is sent to
+    /// bumpyride.me. Sorted keys and whole-second dates, so two copies of
+    /// the same routes are the same bytes and can be compared.
+    static func encode(_ routes: [RideRoute]) -> Data {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        e.outputFormatting = [.sortedKeys]
+        return (try? e.encode(routes)) ?? Data("[]".utf8)
+    }
+
+    static func decode(_ data: Data) -> [RideRoute]? {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return try? d.decode([RideRoute].self, from: data)
+    }
+
+    /// Reconcile this phone's routes with the server's, given the copy both
+    /// last agreed on (`base`).
+    ///
+    /// Routes can change on two devices between syncs, so neither side is
+    /// simply right. Per route:
+    /// - made on either side since `base` → kept;
+    /// - deleted on either side → deleted (a delete beats an edit);
+    /// - renamed here → this name, otherwise the server's;
+    /// - rides: everything either side has, less what either side removed.
+    ///
+    /// A ride ends up on one route: where this phone has it, if it has it
+    /// anywhere.
+    ///
+    /// Order follows the server (its routes, then ones new here; within a
+    /// route its rides, then ones added here). Order means nothing to the
+    /// rider, but it makes two devices settle on identical bytes instead
+    /// of each re-sending its own arrangement for ever.
+    static func merge(base: [RideRoute], local: [RideRoute], remote: [RideRoute]) -> [RideRoute] {
+        let baseByID = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let localByID = Dictionary(local.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var remoteIDs = Set<UUID>()
+        var out: [RideRoute] = []
+
+        for theirs in remote where remoteIDs.insert(theirs.id).inserted {
+            guard let mine = localByID[theirs.id] else {
+                // Not on this phone: new there, unless it was deleted here.
+                if baseByID[theirs.id] == nil { out.append(theirs) }
+                continue
+            }
+            var merged = theirs
+            var removed = Set<UUID>()
+            if let was = baseByID[theirs.id] {
+                if mine.name != was.name { merged.name = mine.name }
+                removed = Set(was.rideIDs).subtracting(mine.rideIDs).union(Set(was.rideIDs).subtracting(theirs.rideIDs))
+            }
+            // With no common ancestor (a first sync, or after the server
+            // was cleared) nothing counts as removed: both sides' rides.
+            var seen = Set<UUID>()
+            merged.rideIDs = (theirs.rideIDs + mine.rideIDs).filter { !removed.contains($0) && seen.insert($0).inserted }
+            merged.reference = theirs.reference ?? mine.reference
+            out.append(merged)
+        }
+        // On this phone only: new here, unless it was deleted there.
+        var localIDs = Set<UUID>()
+        for mine in local where localIDs.insert(mine.id).inserted && !remoteIDs.contains(mine.id) && baseByID[mine.id] == nil {
+            out.append(mine)
+        }
+
+        // One route per ride. This phone's own placement wins while that
+        // route still has the ride; otherwise the first route that does.
+        var home: [UUID: UUID] = [:]
+        for route in local { for ride in route.rideIDs where home[ride] == nil { home[ride] = route.id } }
+        let holds = Dictionary(out.map { ($0.id, Set($0.rideIDs)) }, uniquingKeysWith: { a, _ in a })
+        var placed = Set<UUID>()
+        for i in out.indices {
+            out[i].rideIDs = out[i].rideIDs.filter { ride in
+                if let owner = home[ride], holds[owner]?.contains(ride) == true { return owner == out[i].id }
+                return placed.insert(ride).inserted
+            }
+        }
+        return out
+    }
+}
+
 /// One ride's figures on a route's page.
 nonisolated struct RouteRideStats: Identifiable, Hashable, Sendable {
     let id: UUID

@@ -51,6 +51,11 @@ final class RideStore {
     /// something the user already deleted locally.
     var onRideDeleted: ((UUID) -> Void)?
 
+    /// Fired once after `removeAll()`: the rider cleared their data, as
+    /// opposed to deleting rides one by one. v2.4 T2 uses it to remove
+    /// routes too.
+    var onLibraryCleared: (() -> Void)?
+
     /// Fired when `save(_:)` fails to write the ride to disk.  Unwired by default —
     /// callers (typically the view that just initiated the save) can attach a
     /// handler to surface an alert.  Failure is rare (disk full, IO error, sandbox
@@ -461,6 +466,7 @@ final class RideStore {
         for id in snapshot {
             onRideDeleted?(id)
         }
+        onLibraryCleared?()
     }
 
     /// Update only the `brakeEvents` field of an existing ride in place,

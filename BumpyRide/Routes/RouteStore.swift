@@ -7,8 +7,8 @@ import Observation
 // Drive when it is on), in a `Routes` folder beside `Rides`. They are
 // deliberately NOT a field on the ride: a ride's file is what gets hashed
 // and uploaded, so stamping a route onto 100 rides would re-upload 100
-// rides. `docs/ROUTES_WEB_HANDOFF.md` describes the file for the day
-// bumpyride.me wants it.
+// rides. `RouteSync` keeps the same file in step with bumpyride.me for a
+// connected rider (docs/ROUTES.md, docs/ROUTES_IOS_HANDOFF.md).
 //
 // Each ride's path signature is cached on this device only. It is derived
 // from the ride and can always be recomputed, and it is what makes "find
@@ -27,6 +27,10 @@ final class RouteStore {
     }
 
     nonisolated private static let log = DebugLog(category: "routes")
+
+    /// The rider changed a route on this phone (not: routes arrived from
+    /// iCloud or bumpyride.me). `RouteSync` pushes on this.
+    @ObservationIgnored var onLocalChange: (() -> Void)?
 
     @ObservationIgnored private let routesFile: URL
     @ObservationIgnored private let cacheFile: URL
@@ -66,18 +70,35 @@ final class RouteStore {
         var error: NSError?
         NSFileCoordinator().coordinate(readingItemAt: routesFile, options: [], error: &error) { url in
             guard let data = try? Data(contentsOf: url) else { return }
-            let d = JSONDecoder()
-            d.dateDecodingStrategy = .iso8601
-            read = try? d.decode([RideRoute].self, from: data)
+            read = RideRoute.decode(data)
         }
         if let read { routes = read }
     }
 
     private func save() {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        e.outputFormatting = [.sortedKeys]
-        guard let data = try? e.encode(routes) else { return }
+        write()
+        onLocalChange?()
+    }
+
+    /// Take routes reconciled with bumpyride.me. Written to the file like
+    /// any change, but not announced as a local one, or adopting the
+    /// server's copy would push it straight back.
+    func adopt(_ merged: [RideRoute]) {
+        guard RideRoute.encode(merged) != RideRoute.encode(routes) else { return }
+        routes = merged
+        write()
+    }
+
+    /// The rider cleared their data: routes go with the rides. A route's
+    /// end points are, in effect, a home and a workplace.
+    func removeAll() {
+        guard !routes.isEmpty else { return }
+        routes = []
+        save()
+    }
+
+    private func write() {
+        let data = RideRoute.encode(routes)
         var error: NSError?
         NSFileCoordinator().coordinate(writingItemAt: routesFile, options: .forReplacing, error: &error) { url in
             do { try data.write(to: url, options: .atomic) } catch {
@@ -134,7 +155,10 @@ final class RouteStore {
         let signature = RouteSignature(points: ride.points)
         remember(signature, for: ride.id)
         detach(ride.id)
-        let route = RideRoute(name: Self.clean(name), reference: signature, rideIDs: [ride.id])
+        // Whole seconds: the file keeps no fraction, and a route should
+        // equal itself after a round trip through it.
+        let route = RideRoute(name: Self.clean(name), createdAt: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)),
+                              reference: signature, rideIDs: [ride.id])
         routes.append(route)
         save()
         Self.log.info("routes: created \"\(route.name)\" (\(signature?.cells.count ?? 0) cells)")

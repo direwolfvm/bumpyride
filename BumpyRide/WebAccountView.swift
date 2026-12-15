@@ -409,7 +409,7 @@ struct WebAccountView: View {
         } header: {
             Text("Sync")
         } footer: {
-            Text("Rides upload automatically as you save them. Use Sync now if a transient error has put sync into backoff and you want to retry sooner.")
+            Text("Rides upload automatically as you save them, and your routes are kept in step so they show on bumpyride.me. Routes are private to your account. Use Sync now if a transient error has put sync into backoff and you want to retry sooner.")
         }
     }
 
@@ -564,7 +564,7 @@ struct WebAccountView: View {
         } header: {
             Text("Danger zone")
         } footer: {
-            Text("Operating on **\(identifier)**. Both actions also delete every ride saved on this device, including any in iCloud Drive.")
+            Text("Operating on **\(identifier)**. Both actions also delete every ride and route saved on this device, including any in iCloud Drive.")
         }
     }
 
@@ -690,7 +690,7 @@ private struct ClearDataSheet: View {
     @ViewBuilder
     private var confirmingPhase: some View {
         Section {
-            Text("Removes every ride from your bumpyride.me account, plus every ride saved on this device. Your account stays — you can ride and sync again right away.")
+            Text("Removes every ride and route from your bumpyride.me account, plus every ride and route saved on this device. Your account stays — you can ride and sync again right away.")
                 .font(.callout)
         }
         if isSharing {
@@ -864,7 +864,7 @@ private struct DeleteAccountSheet: View {
     @ViewBuilder
     private var confirmingPhase: some View {
         Section {
-            Text("Permanently deletes your bumpyride.me account, every ride on the server, and every ride saved on this device. This cannot be undone.")
+            Text("Permanently deletes your bumpyride.me account, every ride and route on the server, and every ride and route saved on this device. This cannot be undone.")
                 .font(.callout)
         }
         if isSharing {

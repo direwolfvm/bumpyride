@@ -52,12 +52,63 @@ rides" has to read each unassigned ride once to take its signature (25 s
 for 380 rides on a Mac; longer on a phone, shown with progress); after
 that every search is immediate.
 
-## Handoff: if bumpyride.me wants routes
+## Syncing with bumpyride.me (v2.4 T2)
 
-Nothing is sent to the server today. Points per ride on a route's page come
-from the existing `GET /api/rides/{id}/score`, one ride at a time.
+For a rider connected to bumpyride.me, routes are kept in step with the
+account so the website can show them (read-only: Rides › By route, a
+route's page, a link on a ride's page). The contract is
+`docs/ROUTES_IOS_HANDOFF.md`; the web side is bumpyride-web PR 108.
+Routes are private to the account. A rider who isn't connected sends
+nothing.
 
-`routes.json` is an array, ISO 8601 dates, keys sorted:
+`RouteSync` runs on launch, on returning to the foreground, on
+connecting, and two seconds after the last route change (so adding a
+hundred matching rides is one write). Each run:
+
+1. `GET /api/me/routes` with `If-None-Match` (a 304 when nothing changed).
+2. Reconcile the server's routes with this phone's (`RideRoute.merge`),
+   using the copy both last agreed on as the common ancestor.
+3. Keep the result here, and `PUT` it with `If-Match` if the server's copy
+   differs. A 412 (another device wrote first) starts the run again.
+
+The merge rule, per route: made on either side → kept; deleted on either
+side → deleted (a delete beats an edit); renamed here → this name,
+otherwise the server's; rides → everything either side has, less what
+either side removed. A ride ends up on one route. Order follows the
+server, so two devices settle on identical bytes and stop writing.
+
+iCloud Drive still carries `routes.json` between the rider's own devices.
+The two don't fight: whichever arrives first, the merge finds nothing left
+to do.
+
+**Clearing data.**
+- *From the app* (Clear my data, Delete account): the server's routes go
+  with the rides, and so do the phone's (`RideStore.onLibraryCleared`).
+- *From the website*, with the phone keeping its rides: the server's
+  version goes back to 0. The phone notices, keeps its routes, and does
+  **not** send them back by itself. They are sent again the next time the
+  rider changes a route.
+
+**Failures.** Offline, a server error, or a server copy this app can't
+read: the phone's routes are left alone and the next run tries again. A
+server without the routes API (404) is skipped quietly.
+
+**Points on a route's page** come from `POST /api/rides/scores` in one
+call (up to 500 rides), falling back to one call per ride on a server
+without it.
+
+Known limits:
+- Keys a newer app adds to a route are kept by the server but dropped when
+  this version next writes.
+- If the rider clears data on the website and another device then writes
+  more times than this phone had seen versions, this phone can't tell the
+  clear happened, and treats routes missing from the server as deleted.
+  Rides are never affected.
+
+## The routes file
+
+`routes.json`, and the body sent to bumpyride.me, is an array with ISO
+8601 dates and sorted keys:
 
 ```json
 [{
@@ -74,14 +125,12 @@ from the existing `GET /api/rides/{id}/score`, one ride at a time.
 }]
 ```
 
+A route's end points are effectively a home and a workplace: private to
+the account, never public.
+
 `cells` packs each square as `(y << 32) | (x & 0xFFFFFFFF)`, where
 `y = floor(lat / (150 / 111320))` and
 `x = floor(lon / ((150 / 111320) / cos(round(lat) degrees)))`.
-
-A server-side version would most naturally be its own small resource
-(`/api/me/routes`, the same array) rather than a field on rides, for the
-re-upload reason above. A route's endpoints are effectively a home and a
-workplace: treat the file as private to the account, never public.
 
 ## Verified (2026-12-14)
 
@@ -96,5 +145,30 @@ route page and New Route sheet were rendered in the simulator with real
 rides.
 
 Not verified: taps (the save card's picker and the route menu on a ride's
-summary were not exercised by hand), points on the route page (needs a
-signed-in account), and iCloud carrying `routes.json` between two devices.
+summary were not exercised by hand), and iCloud carrying `routes.json`
+between two devices.
+
+### Sync (2026-12-14)
+
+The app's sources, compiled as they are, in two runs:
+
+- **Against the merged web app** (bumpyride-web `main` at PR 108, run
+  locally with a scratch database), through the app's real
+  `WebSyncClient`, with routes built from real rides: the server accepts
+  the app's routes and returns them identical, path included; 304 on an
+  unchanged version; a second device pulls and writes nothing; a stale
+  write gets 412, is merged and retried; a ride on two routes is refused;
+  a bad token gets 401; another account sees no routes and no scores; the
+  batch score call matches the single-ride call for every ride; the app's
+  clear-data call resets the version, after which the phone keeps its
+  routes and holds them back until a route changes (20 checks).
+- **Against a stand-in server** following the contract (30 checks):
+  two-device edits, delete beats edit, moved rides, offline and
+  unreadable-server cases, both kinds of clearing, switching account, a
+  burst of 100 changes as one write, and 400 rounds of random changes on
+  two devices, after which both devices and the server always agree, no
+  ride is on two routes, and further syncs write nothing.
+
+Not verified: the running app (the triggers in `ContentView` and the
+Keychain-backed `WebAccount` wrappers were built, not exercised), and
+production (nothing was written to a real account).

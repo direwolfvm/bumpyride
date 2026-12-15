@@ -732,6 +732,92 @@ actor WebSyncClient {
         }
     }
 
+    // MARK: - Routes (v2.4 T2, docs/ROUTES_IOS_HANDOFF.md)
+
+    /// An ETag's value without its quotes or weak marker.
+    nonisolated static func version(fromETag raw: String?) -> String? {
+        guard var tag = raw?.trimmingCharacters(in: .whitespaces), !tag.isEmpty else { return nil }
+        if tag.hasPrefix("W/") { tag.removeFirst(2) }
+        return tag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+    }
+
+    func getRoutes(ifNoneMatch version: String?, token: String) async throws -> RoutesFetch {
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/me/routes"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let version { request.setValue("\"\(version)\"", forHTTPHeaderField: "If-None-Match") }
+        let (data, http) = try await perform(request)
+        switch http.statusCode {
+        case 304: return .notModified
+        case 200..<300:
+            guard let v = Self.version(fromETag: http.value(forHTTPHeaderField: "ETag")) else { throw ClientError.decoding }
+            return .routes(data, version: v)
+        case 401: throw ClientError.unauthorized
+        default: throw ClientError.http(status: http.statusCode)
+        }
+    }
+
+    /// Replace the account's routes. `ifMatch` is always sent: an
+    /// unconditional write would silently discard another device's change.
+    func putRoutes(_ body: Data, ifMatch version: String, token: String) async throws -> RoutesPut {
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/me/routes"), timeoutInterval: 30)
+        request.httpMethod = "PUT"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("\"\(version)\"", forHTTPHeaderField: "If-Match")
+        request.httpBody = body
+        let (data, http) = try await perform(request)
+        switch http.statusCode {
+        case 200..<300:
+            struct Saved: Decodable { let version: Int }
+            if let v = Self.version(fromETag: http.value(forHTTPHeaderField: "ETag")) { return .saved(version: v) }
+            guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else { throw ClientError.decoding }
+            return .saved(version: String(saved.version))
+        case 412: return .conflict
+        case 400, 413: throw ClientError.validationFailed
+        case 401: throw ClientError.unauthorized
+        default: throw ClientError.http(status: http.statusCode)
+        }
+    }
+
+    /// `POST /api/rides/scores`: many rides' points in one call, for a
+    /// route's page. `missing` are rides the server doesn't have.
+    struct RideScoresBatch: Decodable, Sendable {
+        let scores: [RideScoreData]
+        let missing: [String]
+    }
+
+    func getRideScores(rideIds: [UUID], token: String) async throws -> RideScoresBatch {
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/rides/scores"), timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try? JSONEncoder().encode(["rideIds": rideIds.map(\.uuidString)])
+        let (data, http) = try await perform(request)
+        switch http.statusCode {
+        case 200..<300:
+            guard let batch = try? JSONDecoder().decode(RideScoresBatch.self, from: data) else { throw ClientError.decoding }
+            return batch
+        case 401: throw ClientError.unauthorized
+        default: throw ClientError.http(status: http.statusCode)
+        }
+    }
+
+    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw ClientError.transport }
+            return (data, http)
+        } catch let error as ClientError {
+            throw error
+        } catch {
+            throw ClientError.transport
+        }
+    }
+
     /// List one page of the user's rides from `GET /api/sync/rides` for
     /// the restore flow.  Cursor-paginated; `cursor == nil` returns the
     /// first page (sorted `started_at DESC` per the contract).

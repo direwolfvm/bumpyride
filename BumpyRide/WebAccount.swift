@@ -267,6 +267,32 @@ final class WebAccount {
         }
     }
 
+    // MARK: - Routes (v2.4 T2)
+
+    /// Run a signed-in call with the stored token; a 401 invalidates the
+    /// account, as everywhere else.
+    private func authorized<T>(_ call: (String) async throws -> T) async throws -> T {
+        guard let stored = storage.load() else { throw WebSyncClient.ClientError.unauthorized }
+        do {
+            return try await call(stored.token)
+        } catch WebSyncClient.ClientError.unauthorized {
+            invalidate()
+            throw WebSyncClient.ClientError.unauthorized
+        }
+    }
+
+    func fetchRoutes(ifNoneMatch version: String?) async throws -> RoutesFetch {
+        try await authorized { try await client.getRoutes(ifNoneMatch: version, token: $0) }
+    }
+
+    func saveRoutes(_ body: Data, ifMatch version: String) async throws -> RoutesPut {
+        try await authorized { try await client.putRoutes(body, ifMatch: version, token: $0) }
+    }
+
+    func fetchRideScores(rideIds: [UUID]) async throws -> WebSyncClient.RideScoresBatch {
+        try await authorized { try await client.getRideScores(rideIds: rideIds, token: $0) }
+    }
+
     // MARK: - Restore (server-side ride download)
 
     /// List one page of the user's rides on the server, paginated via

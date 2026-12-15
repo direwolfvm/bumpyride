@@ -57,6 +57,8 @@ struct ContentView: View {
     @State private var cityReports: CityReportStore
     /// v2.4 T1: the rider's routes and which rides are on them.
     @State private var routes: RouteStore
+    /// v2.4 T2: keeps routes on bumpyride.me in step, when connected.
+    @State private var routeSync: RouteSync
 
     /// Owns the app's single `HKHealthStore` and tracks user
     /// authorization for the Apple Health integration.  Read by the
@@ -216,6 +218,10 @@ struct ContentView: View {
         _weatherCoordinator = State(initialValue: weather)
         _cityReports = State(initialValue: cityReports)
         _routes = State(initialValue: routes)
+        _routeSync = State(initialValue: RouteSync(
+            store: routes, transport: webAccount,
+            directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Routes", isDirectory: true)))
         _watchCoordinator = State(initialValue: watchCoordinator)
         _watchLaunchCoordinator = State(initialValue: watchLaunchCoordinator)
         _appState = State(initialValue: appState)
@@ -476,6 +482,10 @@ struct ContentView: View {
                 routes.rideDeleted(id)
                 Task { await calibration.recompute(summaries: store.rides, store: store) }
             }
+            // v2.4 T2: clearing data clears routes too (a route's ends are
+            // a home and a workplace), and route changes go to the server.
+            store.onLibraryCleared = { routes.removeAll() }
+            routes.onLocalChange = { routeSync.localChange() }
             // Recompute on launch in case rides were added on another device and
             // synced down (currently no such path; future-proofing) or for users
             // who saved rides under an older build that didn't have calibration yet.
@@ -537,6 +547,8 @@ struct ContentView: View {
             // city's form, and pick up any report a previous run left
             // mid-flight. A no-op for riders who never set it up.
             await cityReports.resume()
+            // v2.4 T2: pick up route changes from another device.
+            Task { await routeSync.sync() }
             // v2.3 C1: compress a batch of rides older than two weeks.  Last
             // in launch work, background priority, and a no-op in Low Power
             // Mode or on a warm phone — see `RideStore.compressOldRides`.
@@ -552,6 +564,7 @@ struct ContentView: View {
                 syncCoordinator.backfillAll(rideIds: store.rides.map(\.id))
                 syncCoordinator.kick()
                 Task { await pullThenPushCalibration() }
+                Task { await routeSync.sync() }
             } else {
                 // Disconnect: any cached per-ride scores belonged to the
                 // now-defunct token's owner.  Wipe so a re-pair to a
@@ -600,6 +613,7 @@ struct ContentView: View {
             guard newPhase == .active else { return }
             // v2.4 T1: another device may have changed the routes file.
             routes.reload()
+            Task { await routeSync.sync() }
             Task { @MainActor in
                 await watchLaunchCoordinator.considerLaunchingWatchApp()
             }

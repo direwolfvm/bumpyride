@@ -127,6 +127,45 @@ final class RideScoreCache {
         }
     }
 
+    /// v2.4 T2: fetch many rides' scores in one call (a route's page),
+    /// instead of one request per ride.  Rides that already have an entry
+    /// are left alone.  Against a server without the batch endpoint this
+    /// falls back to the per-ride call.
+    func requestScores(for rideIds: [UUID]) async {
+        var seen = Set<UUID>()
+        let wanted = rideIds.filter { entries[$0] == nil && seen.insert($0).inserted }
+        guard !wanted.isEmpty else { return }
+        for start in stride(from: 0, to: wanted.count, by: 500) {
+            let chunk = Array(wanted[start..<min(start + 500, wanted.count)])
+            var marked = entries
+            for id in chunk { marked[id] = .loading }
+            entries = marked
+            do {
+                let batch = try await account.fetchRideScores(rideIds: chunk)
+                var next = entries
+                // Missing: the server doesn't have the ride.  Same as the
+                // single call's 404.
+                for id in chunk { next[id] = .ineligible }
+                for score in batch.scores { next[score.rideId] = score.eligible ? .loaded(score) : .ineligible }
+                entries = next
+            } catch let error as WebSyncClient.ClientError where error == .http(status: 404) || error == .http(status: 405) {
+                var cleared = entries
+                for id in chunk { cleared[id] = nil }
+                entries = cleared
+                for (i, id) in chunk.enumerated() {
+                    requestScore(for: id)
+                    if i % 6 == 5 { try? await Task.sleep(for: .milliseconds(250)) }
+                    if Task.isCancelled { return }
+                }
+            } catch {
+                var failed = entries
+                for id in chunk { failed[id] = .failed }
+                entries = failed
+            }
+            if Task.isCancelled { return }
+        }
+    }
+
     /// Fetch a ride's score with retry/backoff.  Used after a
     /// user-initiated ride uploads successfully — the server has the
     /// ride payload but the score-events computation happens
