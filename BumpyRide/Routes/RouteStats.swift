@@ -15,6 +15,10 @@ import Foundation
 // Distances are meters, durations seconds, speeds m/s, bumpiness g. Only
 // the fields the page shows are decoded; the rest (and anything added
 // later) is ignored.
+//
+// v2.4 T5: the same answer can be about a pair's two routes together
+// (`?pair=1`, docs/ROUTE_PAIRS_IOS_HANDOFF.md). It is the same shape over
+// both routes' rides, plus the fields marked "pair" below.
 
 nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
     /// The meaning of the fields this app reads. A different version is
@@ -25,6 +29,34 @@ nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
         /// Rides the route lists, and how many of them the server has.
         let ridesListed: Int
         let ridesSynced: Int
+        /// Lowercase on the wire.
+        let id: String?
+        let name: String?
+    }
+
+    /// Pair: one of the two routes, with its own typical ride.
+    struct Direction: Decodable, Equatable, Sendable {
+        let route: RouteInfo
+        let typical: Typical
+        var routeID: UUID? { route.id.flatMap(UUID.init(uuidString:)) }
+    }
+
+    /// Pair: one direction's share of a count. Always in `directions`
+    /// order, one entry each, zeros included.
+    struct Share: Decodable, Equatable, Sendable {
+        let routeId: String
+        /// An event kind's split.
+        let total: Int?
+        /// A place's split.
+        let rides: Int?
+        let events: Int?
+    }
+
+    /// Pair: events too far from the shared line to place on it.
+    struct Unplaced: Decodable, Equatable, Sendable {
+        let key: String
+        let routeId: String
+        let events: Int
     }
 
     struct Spread: Decodable, Equatable, Sendable {
@@ -40,8 +72,17 @@ nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
         /// Nil when no ride has synced.
         let durationSec: Spread?
         let distanceM: Double?
-        /// Total distance over total time, stops included.
+        /// Total distance over total time, stops included. One ride with
+        /// a long stop drags it down.
         let speedMps: Double?
+        /// The middle ride's own average speed: what belongs beside the
+        /// typical time. Absent from older servers.
+        let medianSpeedMps: Double?
+        /// The speed to show, and what to call it.
+        var shownSpeed: (value: Double, label: String)? {
+            if let medianSpeedMps { return (medianSpeedMps, "typical speed") }
+            return speedMps.map { ($0, "average speed") }
+        }
     }
 
     struct Tag: Decodable, Equatable, Sendable {
@@ -65,6 +106,8 @@ nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
         let breakdown: [Tag]?
         /// Hard brakes marked as false triggers, left out of the counts.
         let excluded: Int?
+        /// Pair: how many in each direction.
+        let byRoute: [Share]?
         var id: String { key }
     }
 
@@ -94,6 +137,8 @@ nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
         let rides: Int
         let events: Int
         let ridesCounted: Int
+        /// Pair: how many rides had it here in each direction.
+        let byRoute: [Share]?
         var id: String { "\(key)@\(atM)" }
     }
 
@@ -105,6 +150,9 @@ nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
         let bins: [Bin]
         let events: [AlongEvent]
         let hotspots: [Hotspot]
+        /// Pair: per kind and direction, what could not be put on the
+        /// line. Zeros are left out.
+        let unplaced: [Unplaced]?
     }
 
     let statsVersion: Int
@@ -113,6 +161,14 @@ nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
     let events: [Event]
     /// Nil when no ride has synced or the track is very short.
     let along: Along?
+    /// Pair: "pair". Absent for one route.
+    let scope: String?
+    /// Pair: the two routes, older first. The first is the one distance
+    /// is measured along.
+    let directions: [Direction]?
+
+    /// An answer about a pair's two routes together.
+    var isPair: Bool { scope == "pair" && directions?.count == 2 }
 
     /// The server's answer, or nil when it can't be read or is a version
     /// this app doesn't know the meaning of.
@@ -120,6 +176,24 @@ nonisolated struct RouteStatsData: Decodable, Equatable, Sendable {
         guard let stats = try? JSONDecoder().decode(RouteStatsData.self, from: data),
               stats.statsVersion == supportedVersion else { return nil }
         return stats
+    }
+
+    /// The answer to a question about a pair. A server from before pairs
+    /// ignores the question and answers about the one route with a 200;
+    /// that is not shown as if it were both.
+    static func decodePair(_ data: Data) -> RouteStatsData? {
+        guard let stats = decode(data), stats.isPair else { return nil }
+        return stats
+    }
+
+    /// Pair: what could not be placed on the line for a kind, by route id
+    /// (lowercase), in `directions` order.
+    func unplaced(for key: String?) -> [(routeId: String, events: Int)] {
+        let mine = (along?.unplaced ?? []).filter { $0.key == key && $0.events > 0 }
+        return (directions ?? []).compactMap { direction in
+            guard let id = direction.route.id, let entry = mine.first(where: { $0.routeId.lowercased() == id.lowercased() }) else { return nil }
+            return (id, entry.events)
+        }
     }
 
     // MARK: - What the page says

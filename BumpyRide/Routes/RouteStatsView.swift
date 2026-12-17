@@ -7,12 +7,31 @@ import MapKit
 // Shown only when the server has answered; the rest of the page is the
 // phone's own figures and works without it.
 
+//
+// v2.4 T5: the same sections for a pair's two routes together. The typical
+// ride is given for each direction, since times differ by direction;
+// events and places are the two added, with each direction's share.
+
 struct RouteStatsSections: View {
     let stats: RouteStatsData
     let settings: AppSettings
+    /// For a pair: what the page calls each direction (its short name).
+    var directionNames: [UUID: String] = [:]
     @State private var kind: String?
 
     private var selectedKind: String? { kind ?? stats.defaultKind }
+
+    /// What to call a direction, from the id the server gives it.
+    private func name(_ routeId: String) -> String {
+        if let id = UUID(uuidString: routeId), let name = directionNames[id] { return name }
+        return stats.directions?.first { $0.route.id?.lowercased() == routeId.lowercased() }?.route.name ?? ""
+    }
+
+    /// "31 To work · 21 Home", for a count split by direction.
+    private func split(_ shares: [RouteStatsData.Share]?, _ count: (RouteStatsData.Share) -> Int?) -> String? {
+        guard stats.isPair, let shares, shares.count == 2 else { return nil }
+        return shares.map { "\(count($0) ?? 0) \(name($0.routeId))" }.joined(separator: " · ")
+    }
 
     var body: some View {
         if stats.route.ridesSynced > 0 {
@@ -25,14 +44,28 @@ struct RouteStatsSections: View {
     // MARK: Typical ride
 
     @ViewBuilder private var typical: some View {
-        if let time = stats.typical.durationSec {
-            Section {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 14) {
-                    figure(Formatters.duration(time.median), "typical time")
-                    figure("\(Formatters.duration(time.p10))–\(Formatters.duration(time.p90))", "most rides")
-                    if let speed = stats.typical.speedMps { figure(Formatters.speed(speed), "average speed") }
+        if stats.isPair, let directions = stats.directions {
+            let timed = directions.filter { $0.typical.durationSec != nil }
+            if !timed.isEmpty {
+                Section {
+                    ForEach(Array(timed.enumerated()), id: \.offset) { _, direction in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(name(direction.route.id ?? "")).font(.subheadline.weight(.semibold))
+                            figures(direction.typical)
+                        }
+                        .padding(.vertical, 4)
+                        .accessibilityElement(children: .combine)
+                    }
+                } header: {
+                    Text("A typical ride, each way")
+                } footer: {
+                    Text(syncedNote)
                 }
-                .padding(.vertical, 4)
+            }
+        } else if stats.typical.durationSec != nil {
+            Section {
+                figures(stats.typical)
+                    .padding(.vertical, 4)
             } header: {
                 Text("A typical ride")
             } footer: {
@@ -41,10 +74,21 @@ struct RouteStatsSections: View {
         }
     }
 
+    @ViewBuilder private func figures(_ typical: RouteStatsData.Typical) -> some View {
+        if let time = typical.durationSec {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 14) {
+                figure(Formatters.duration(time.median), "typical time")
+                figure("\(Formatters.duration(time.p10))–\(Formatters.duration(time.p90))", "most rides")
+                if let speed = typical.shownSpeed { figure(Formatters.speed(speed.value), speed.label) }
+            }
+        }
+    }
+
     private var syncedNote: String {
         let r = stats.route
+        let whose = stats.isPair ? "these routes'" : "this route's"
         return r.ridesSynced < r.ridesListed
-            ? "From bumpyride.me, which has \(r.ridesSynced) of this route's \(r.ridesListed) rides so far. Speed includes stops."
+            ? "From bumpyride.me, which has \(r.ridesSynced) of \(whose) \(r.ridesListed) rides so far. Speed includes stops."
             : "From the \(r.ridesSynced) rides on bumpyride.me. Speed includes stops."
     }
 
@@ -68,6 +112,9 @@ struct RouteStatsSections: View {
                             Text(event.label).font(.callout.weight(.medium))
                             Text("\(event.total) on \(event.ridesWith) of \(event.ridesCounted) rides")
                                 .font(.caption).foregroundStyle(.secondary)
+                            if let ways = split(event.byRoute, { $0.total }) {
+                                Text(ways).font(.caption2).foregroundStyle(.secondary)
+                            }
                             let tags = RouteStatsData.tags(event)
                             if !tags.isEmpty {
                                 Text(tags).font(.caption2).foregroundStyle(.secondary)
@@ -81,7 +128,7 @@ struct RouteStatsSections: View {
                     .accessibilityElement(children: .combine)
                 }
             } header: {
-                Text("What happens on this route")
+                Text(stats.isPair ? "What happens on these routes" : "What happens on this route")
             } footer: {
                 Text(eventsNote(happened))
             }
@@ -135,6 +182,9 @@ struct RouteStatsSections: View {
                                 .background(Circle().fill(Self.color(for: spot.key)))
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("\(Formatters.distance(spot.atM)) from the start").font(.callout)
+                                if let ways = split(spot.byRoute, { $0.rides }) {
+                                    Text(ways).font(.caption2).foregroundStyle(.secondary)
+                                }
                                 if spot.events > spot.rides {
                                     Text("\(spot.events) times in all").font(.caption2).foregroundStyle(.secondary)
                                 }
@@ -155,9 +205,20 @@ struct RouteStatsSections: View {
 
     private func alongNote(_ along: RouteStatsData.Along, _ shown: RouteStatsData.AlongEvent?) -> String {
         var note = "Bumpiness from start to finish"
+        if stats.isPair, let axis = stats.directions?.first?.route.id { note += " of “\(name(axis))”, from both directions' rides" }
         if let n = along.sampleRides, n > 0 { note += ", averaged over the latest \(n) ride\(n == 1 ? "" : "s")" }
         note += "."
         if let shown { note += " Dots mark where \(shown.label.lowercased()) happened, larger where on more rides; numbered places are where it happened on at least two rides." }
+        // A pair's two directions don't follow exactly the same streets.
+        // What happened off the shared line is said, not dropped.
+        if let shown {
+            let off = stats.unplaced(for: shown.key)
+            if !off.isEmpty {
+                let parts = off.map { "\($0.events) on “\(name($0.routeId))”" }.joined(separator: " and ")
+                let total = off.reduce(0) { $0 + $1.events }
+                note += " Not on this line: \(parts) \(total == 1 ? "was" : "were") on streets it doesn't follow. Choose that direction above to see \(total == 1 ? "it" : "them")."
+            }
+        }
         return note
     }
 

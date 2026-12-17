@@ -190,10 +190,32 @@ ride-by-ride chart draws one series per direction, and each ride row
 says which way it went. The menu then only offers to unpair, since there
 is no one route to rename or delete.
 
-**Statistics from bumpyride.me for both together** are not in the app
-yet: they need the server to work the two routes out as one
-(`docs/ROUTE_PAIRS_WEB_HANDOFF.md`). Until then Both shows the phone's
-own figures, and each direction on its own keeps the full statistics.
+**Statistics from bumpyride.me for both together (v2.4 T5).** With Both
+chosen the page asks for the pair as one
+(`GET /api/me/routes/{id}/stats?pair=1`, `docs/ROUTE_PAIRS_IOS_HANDOFF.md`;
+web side: bumpyride-web PR 110) and shows the same three sections:
+
+- **A typical ride, each way:** each direction's own time, range and
+  speed, one under the other. Times differ by direction, so one figure
+  for both would describe neither.
+- **What happens on these routes:** each kind's total and rate over both
+  routes' rides, with how many were in each direction.
+- **Along the route:** one profile, one map and one list of places,
+  measured along the older route's line, with both directions' rides on
+  it. A corner where the rider brakes both ways is one place, with each
+  direction's rides beside it. The two directions don't follow exactly
+  the same streets, so the footer says how many of the chosen kind were
+  off the line, by direction, rather than leaving them out silently.
+
+The speed shown beside the typical time, for one route too, is now the
+middle ride's own average (`medianSpeedMps`) when the server gives it;
+total distance over total time is dragged down by one long stop.
+
+A server from before pairs ignores `pair=1` and answers about the one
+route; the app shows nothing in that case rather than one route's
+figures under "Both" (`RouteStatsData.decodePair`). 404 means the
+server doesn't have the two as a pair yet, and is tried once more after
+4 s, as for one route.
 
 **Stored and synced** as one optional field on each route,
 `pairedRouteID`, naming the other. A link counts only when both routes
@@ -234,8 +256,24 @@ Checked 2026-12-15, with the app's sources compiled as they are:
   in the list, and the New Route sheet creating a route, adding 17
   matching rides and pairing it.
 
-Not checked: the running app syncing a pair with a real account, and
-two real devices.
+- **Both together, against the merged web app with PR 110** (run
+  locally, 32 copies of real rides uploaded through the app's client;
+  33 checks): the pair's answer decodes and is the same from either
+  route's id; directions come in the app's order; each direction's
+  typical ride equals that route's own answer, and its typical, fastest
+  and slowest time equal the ride files; close calls and logged events
+  equal the ride files; every kind's split adds up to its total and each
+  share equals that route's own count; the line is the first direction's
+  own; every place that stands out has its two directions adding up, and
+  at least one has rides from both; a one-route answer is not shown as
+  both; another account and an unpaired route get 404, a bad token 401.
+  The same run confirms the web side's two fixes: a link held by one
+  route only is refused, and a route without a path is accepted and
+  read back. The Both view was then rendered in the simulator from that
+  answer, scrolled, and switched to one direction and back.
+
+Not checked: the running app syncing a pair or fetching its statistics
+with a real account, two real devices, and production.
 
 ## The routes file
 

@@ -809,14 +809,22 @@ actor WebSyncClient {
     /// `GET /api/me/routes/{id}/stats` (v2.4 T3). 404: the route isn't
     /// on the server for this account (not synced yet, usually). Nil: an
     /// answer in a version this app doesn't know how to read.
-    func getRouteStats(routeId: UUID, token: String) async throws -> RouteStatsData? {
-        var request = URLRequest(url: baseURL.appendingPathComponent("api/me/routes/\(routeId.uuidString)/stats"),
-                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+    ///
+    /// With `pair` (v2.4 T5) the question is about the route and the one
+    /// paired with it, together; either route's id gives the same answer.
+    /// 404 then also means the server doesn't have them as a pair, and
+    /// nil also covers a server from before pairs, which answers about
+    /// the one route.
+    func getRouteStats(routeId: UUID, pair: Bool = false, token: String) async throws -> RouteStatsData? {
+        var url = baseURL.appendingPathComponent("api/me/routes/\(routeId.uuidString)/stats")
+        if pair { url.append(queryItems: [URLQueryItem(name: "pair", value: "1")]) }
+        var request = URLRequest(url: url,
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: pair ? 30 : 20)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, http) = try await perform(request)
         switch http.statusCode {
-        case 200..<300: return RouteStatsData.decode(data)
+        case 200..<300: return pair ? RouteStatsData.decodePair(data) : RouteStatsData.decode(data)
         case 401: throw ClientError.unauthorized
         default: throw ClientError.http(status: http.statusCode)
         }

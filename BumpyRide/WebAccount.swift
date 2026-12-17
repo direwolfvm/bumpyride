@@ -289,8 +289,8 @@ final class WebAccount {
         try await authorized { try await client.putRoutes(body, ifMatch: version, token: $0) }
     }
 
-    func fetchRouteStats(routeId: UUID) async throws -> RouteStatsData? {
-        try await authorized { try await client.getRouteStats(routeId: routeId, token: $0) }
+    func fetchRouteStats(routeId: UUID, pair: Bool = false) async throws -> RouteStatsData? {
+        try await authorized { try await client.getRouteStats(routeId: routeId, pair: pair, token: $0) }
     }
 
     func fetchRideScores(rideIds: [UUID]) async throws -> WebSyncClient.RideScoresBatch {

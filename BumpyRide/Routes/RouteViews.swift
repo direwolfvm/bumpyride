@@ -203,8 +203,8 @@ struct RouteDetailView: View {
     /// v2.4 T3: this route's statistics from bumpyride.me, while the page
     /// is up. Nil until (and unless) the server answers.
     @State private var serverStats: RouteStatsData?
-    /// The route `serverStats` is about.
-    @State private var serverStatsRoute: UUID?
+    /// What `serverStats` is about: one route, or the pair together.
+    @State private var serverStatsFor: Showing?
 
     enum Showing: Hashable {
         case one(UUID)
@@ -312,9 +312,9 @@ struct RouteDetailView: View {
                         Text("“\(pair.0.name)” and “\(pair.1.name)” together: \(first) and \(stats.count - first) rides.")
                     }
                 }
-                if let serverStats, let route, serverStatsRoute == route.id {
-                    RouteStatsSections(stats: serverStats, settings: settings)
-                        .id(route.id)
+                if let serverStats, serverStatsFor == showing {
+                    RouteStatsSections(stats: serverStats, settings: settings, directionNames: directionNames)
+                        .id(showing)
                 }
                 if stats.count >= 2 {
                     Section {
@@ -644,38 +644,47 @@ struct RouteDetailView: View {
         searchResult = added == 0 ? "No more rides match this route." : "Added \(added) ride\(added == 1 ? "" : "s")."
     }
 
-    /// v2.4 T3: ask bumpyride.me for this route's statistics. Any failure
-    /// just leaves those sections off; the page's own figures don't need it.
+    /// v2.4 T3: ask bumpyride.me for this route's statistics, or (T5) for
+    /// a pair's two routes together. Any failure just leaves those
+    /// sections off; the page's own figures don't need it.
     private func loadServerStats() async {
+        let asked = showing
+        let both = asked == .both
+        // Either route of a pair gives the same answer for both.
+        guard let id = both ? pair?.0.id : route?.id else {
+            serverStats = nil
+            serverStatsFor = nil
+            return
+        }
         #if DEBUG
         // Render the sections from a saved server answer (simulator).
-        if let route, let path = ProcessInfo.processInfo.environment["BUMPYRIDE_ROUTE_STATS_FILE"],
-           let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-            serverStats = RouteStatsData.decode(data)
-            serverStatsRoute = route.id
+        let saved = ProcessInfo.processInfo.environment[both ? "BUMPYRIDE_ROUTE_PAIR_STATS_FILE" : "BUMPYRIDE_ROUTE_STATS_FILE"]
+        if let saved, let data = try? Data(contentsOf: URL(fileURLWithPath: saved)) {
+            serverStats = both ? RouteStatsData.decodePair(data) : RouteStatsData.decode(data)
+            serverStatsFor = asked
             return
         }
         #endif
-        // One route's statistics. A pair's two directions together need
-        // bumpyride.me to work them out as one (docs/ROUTE_PAIRS_WEB_HANDOFF.md);
-        // until it does, both-together shows the phone's own figures only.
-        guard webAccount.isConnected, let route else {
+        guard webAccount.isConnected else {
             serverStats = nil
-            serverStatsRoute = nil
+            serverStatsFor = nil
             return
         }
-        if serverStatsRoute != route.id {
+        if serverStatsFor != asked {
             serverStats = nil
-            serverStatsRoute = nil
+            serverStatsFor = nil
         }
         for attempt in 0..<2 {
             do {
-                serverStats = try await webAccount.fetchRouteStats(routeId: route.id)
-                serverStatsRoute = route.id
+                let answer = try await webAccount.fetchRouteStats(routeId: id, pair: both)
+                // The rider may have switched direction while it loaded.
+                guard !Task.isCancelled, showing == asked else { return }
+                serverStats = answer
+                serverStatsFor = asked
                 return
             } catch WebSyncClient.ClientError.http(status: 404) {
-                // Not on the server yet: a route made or changed a moment
-                // ago is sent a couple of seconds later. One more try.
+                // Not on the server yet: a route made, changed or paired a
+                // moment ago is sent a couple of seconds later. One more try.
                 guard attempt == 0 else { return }
                 try? await Task.sleep(for: .seconds(4))
                 if Task.isCancelled { return }
