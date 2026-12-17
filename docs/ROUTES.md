@@ -1,4 +1,4 @@
-# Routes (v2.4 T1)
+# Routes (v3.0 T1)
 
 A route is a named path the rider takes more than once. Rides are put on a
 route so they can be compared with each other: points earned, bumpiness,
@@ -52,7 +52,7 @@ rides" has to read each unassigned ride once to take its signature (25 s
 for 380 rides on a Mac; longer on a phone, shown with progress); after
 that every search is immediate.
 
-## Syncing with bumpyride.me (v2.4 T2)
+## Syncing with bumpyride.me (v3.0 T2)
 
 For a rider connected to bumpyride.me, routes are kept in step with the
 account so the website can show them (read-only: Rides › By route, a
@@ -105,7 +105,7 @@ Known limits:
   clear happened, and treats routes missing from the server as deleted.
   Rides are never affected.
 
-## Statistics from bumpyride.me (v2.4 T3)
+## Statistics from bumpyride.me (v3.0 T3)
 
 A connected rider's route page adds three sections from
 `GET /api/me/routes/{id}/stats` (contract:
@@ -154,7 +154,7 @@ account (the simulator read the saved answer from a file). Production
 was checked only without a token: once PR 109 was deployed the address
 answered 401.
 
-## Pairs: the same trip in both directions (v2.4 T4)
+## Pairs: the same trip in both directions (v3.0 T4)
 
 The ride in and the ride home are two routes, because direction matters
 to times and to which side of the street the potholes are on. Pairing
@@ -190,7 +190,7 @@ ride-by-ride chart draws one series per direction, and each ride row
 says which way it went. The menu then only offers to unpair, since there
 is no one route to rename or delete.
 
-**Statistics from bumpyride.me for both together (v2.4 T5).** With Both
+**Statistics from bumpyride.me for both together (v3.0 T5).** With Both
 chosen the page asks for the pair as one
 (`GET /api/me/routes/{id}/stats?pair=1`, `docs/ROUTE_PAIRS_IOS_HANDOFF.md`;
 web side: bumpyride-web PR 110) and shows the same three sections:

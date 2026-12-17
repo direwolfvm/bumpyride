@@ -1,6 +1,6 @@
 # Web handoff: paired routes (the same trip in both directions)
 
-**iOS side: built** (v2.4 T4, `docs/ROUTES.md` › "Pairs"). The app can
+**iOS side: built** (v3.0 T4, `docs/ROUTES.md` › "Pairs"). The app can
 pair two routes that run opposite ways, the ride in and the ride home,
 and show one, the other, or both together. This is what bumpyride.me
 needs to do for it. Checked against `main` at `f80c56e` (PR 109), run

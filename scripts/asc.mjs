@@ -9,8 +9,8 @@
 //   status              App, recent versions, recent builds, and what this release would send.
 //   check               Validate the release doc's three blocks against App Store Connect's
 //                       length limits. Touches no network and needs no key.
-//   metadata            Create version 2.3 if needed, then write Description + What's New
-//                       from docs/RELEASE_v2.3.md.
+//   metadata            Create version 3.0 if needed, then write Description + What's New
+//                       from docs/RELEASE_v3.0.md.
 //   review              Write App Review notes from the same doc.
 //   attach-build [n]    Attach the newest processed build (or CFBundleVersion n) to the version.
 //   submit              Submit the version for review. Irreversible — asks for ASC_CONFIRM=yes.
@@ -30,7 +30,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BUNDLE_ID = "com.herbertindustries.BumpyRide";
-const VERSION = "2.3";
+const VERSION = "3.0";
 const API = "https://api.appstoreconnect.apple.com/v1";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");

@@ -1,4 +1,4 @@
-# City reporting (v2.4 R1)
+# City reporting (v3.0 R1)
 
 Link a BumpyRide report type (a close call, Blocked Lane, a custom kind such
 as "Scooter") to a request type on a city reporting service. Logging that
