@@ -190,6 +190,25 @@ ride-by-ride chart draws one series per direction, and each ride row
 says which way it went. The menu then only offers to unpair, since there
 is no one route to rename or delete.
 
+**Merging asks first (v3.0 T6).** "Merge Into…" used to merge on the tap
+of a route's name, one row away from "Pair With…" in the same menu, with
+no undo. A rider trying to pair their two commute directions merged them
+instead. Now:
+
+- A merge always shows a dialog saying the route is removed, how many
+  rides move, and that there is no undo.
+- When the two routes run opposite ways (`RouteStore.mergeCaution` ›
+  `.oppositeDirections`, the same test as pairing), the dialog is titled
+  "Pair these instead?", offers **Pair Them Instead** first, and says
+  what merging would do: one route with both directions mixed.
+- When they are already paired with each other, it says so before
+  "Merge Anyway".
+- "Pair With…" sits above "Merge Into…" in the menu.
+
+Undoing a merge that has already happened means putting back an earlier
+`routes.json` (iCloud Drive keeps earlier versions of the file); the app
+rereads the file when it comes to the front and sends the result on.
+
 **Statistics from bumpyride.me for both together (v3.0 T5).** With Both
 chosen the page asks for the pair as one
 (`GET /api/me/routes/{id}/stats?pair=1`, `docs/ROUTE_PAIRS_IOS_HANDOFF.md`;

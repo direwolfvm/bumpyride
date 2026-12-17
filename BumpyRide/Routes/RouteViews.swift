@@ -198,6 +198,10 @@ struct RouteDetailView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmingDelete = false
+    /// The route a merge was asked into. Kept after the dialog closes so
+    /// its words don't change while it animates away.
+    @State private var mergeTarget: RideRoute?
+    @State private var confirmingMerge = false
     @State private var searching = false
     @State private var searchResult: String?
     /// v2.4 T3: this route's statistics from bumpyride.me, while the page
@@ -382,8 +386,44 @@ struct RouteDetailView: View {
             Text(pair == nil ? "The rides on it are kept. They just won't be on a route."
                  : "The rides on it are kept. They just won't be on a route, and the other direction will no longer be paired.")
         }
+        .confirmationDialog(mergeTitle, isPresented: $confirmingMerge, titleVisibility: .visible) {
+            if let route, let target = mergeTarget {
+                let caution = routeStore.mergeCaution(route.id, into: target.id)
+                if caution == .oppositeDirections {
+                    Button("Pair Them Instead") { routeStore.pair(route.id, with: target.id) }
+                }
+                Button(caution == .none ? "Merge" : "Merge Anyway", role: .destructive) {
+                    routeStore.merge(route.id, into: target.id)
+                    leave(route.id)
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        } message: {
+            Text(mergeMessage)
+        }
         .task(id: loadKey) { await loadScores() }
         .task(id: loadKey) { await loadServerStats() }
+    }
+
+    private var mergeTitle: String {
+        guard let route, let target = mergeTarget else { return "Merge routes?" }
+        return routeStore.mergeCaution(route.id, into: target.id) == .oppositeDirections
+            ? "Pair these instead?" : "Merge into “\(target.name)”?"
+    }
+
+    private var mergeMessage: String {
+        guard let route, let target = mergeTarget else { return "" }
+        // Short: this is read in a narrow popover, and the names are long.
+        let mixed = "Merging leaves one route with both directions mixed, and has no undo."
+        switch routeStore.mergeCaution(route.id, into: target.id) {
+        case .none:
+            let count = route.rideIDs.count
+            return "“\(route.name)” is removed and its \(count) ride\(count == 1 ? " moves" : "s move") there. There is no undo."
+        case .oppositeDirections:
+            return "These look like one trip in opposite directions. Pairing keeps both routes and lets you view either, or both together. \(mixed)"
+        case .pairedTogether:
+            return "These are paired as the two directions of one trip. \(mixed)"
+        }
     }
 
     /// A route shown here is gone (deleted, or merged away). If it was the
@@ -595,17 +635,6 @@ struct RouteDetailView: View {
                         .disabled(searching)
                 }
 
-                let others = routeStore.routes.filter { $0.id != route.id }
-                if !others.isEmpty {
-                    Menu {
-                        ForEach(others) { other in
-                            Button(other.name) {
-                                routeStore.merge(route.id, into: other.id)
-                                leave(route.id)
-                            }
-                        }
-                    } label: { Label("Merge Into…", systemImage: "arrow.triangle.merge") }
-                }
             }
 
             if let pair {
@@ -624,6 +653,22 @@ struct RouteDetailView: View {
                             Button(other.name) { routeStore.pair(route.id, with: other.id) }
                         }
                     } label: { Label("Pair With…", systemImage: "arrow.left.arrow.right") }
+                }
+            }
+
+            // Below pairing, and never done on the tap: a merge removes a
+            // route and has no undo, and the two sit side by side here.
+            if let route {
+                let others = routeStore.routes.filter { $0.id != route.id }
+                if !others.isEmpty {
+                    Menu {
+                        ForEach(others) { other in
+                            Button(other.name) {
+                                mergeTarget = other
+                                confirmingMerge = true
+                            }
+                        }
+                    } label: { Label("Merge Into…", systemImage: "arrow.triangle.merge") }
                 }
             }
 

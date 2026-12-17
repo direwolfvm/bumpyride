@@ -266,6 +266,27 @@ final class RouteStore {
     /// Move every ride of one route onto another and delete the first. The
     /// surviving route keeps its own defining path, and its own pairing;
     /// the deleted route's pairing ends with it.
+    /// What to tell the rider before a merge. Merging is one tap from
+    /// pairing in the same menu, removes a route and has no undo, and for
+    /// two routes that run opposite ways it is almost never what was
+    /// meant: one route would hold both directions, and its times and
+    /// statistics would describe neither.
+    enum MergeCaution: Equatable {
+        /// Two routes over the same ground the same way, or with nothing
+        /// to compare. An ordinary merge.
+        case none
+        /// Opposite directions of one trip, not paired yet. Offer to pair.
+        case oppositeDirections
+        /// Opposite directions, already paired with each other.
+        case pairedTogether
+    }
+
+    func mergeCaution(_ sourceID: UUID, into targetID: UUID) -> MergeCaution {
+        guard let source = route(sourceID), let target = route(targetID) else { return .none }
+        if partner(of: sourceID)?.id == targetID { return .pairedTogether }
+        return canPair(source, target) ? .oppositeDirections : .none
+    }
+
     func merge(_ sourceID: UUID, into targetID: UUID) {
         guard sourceID != targetID, let source = route(sourceID),
               let t = routes.firstIndex(where: { $0.id == targetID }) else { return }

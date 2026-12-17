@@ -305,6 +305,8 @@ Series letters match commit prefixes.
   list.
 - **T5** `1fd88b5` bumpyride.me statistics for a pair's two directions
   together, with each direction's share.
+- **T6** (after the version bump; see `git log`) Merging asks first, and
+  offers to pair two routes that run opposite ways instead.
 
 Server-side, live: `GET/PUT /api/me/routes`, `POST /api/rides/scores`,
 `GET /api/me/routes/{id}/stats` and its `?pair=1` form (bumpyride-web
