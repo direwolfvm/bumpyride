@@ -37,12 +37,14 @@ Not done yet, and each is Jordan's to do or approve:
   pass, sync with a real account, the statistics, and pairing have
   been checked in the simulator and against the web app run locally,
   not on a device with a real account.
-- **App Review and account deletion.** City reporting creates an
-  Alex311 Reborn account from inside the app (the emailed code makes
-  one if there is none) and offers Sign out, but no way to delete that
-  account. Apple's guideline 5.1.1(v) asks for in-app deletion wherever
-  an app creates accounts. Either add a delete (the service needs an
-  endpoint for it) or expect the question.
+- **Account deletion is built, and not yet tried on a real account.**
+  City reporting can create an Alex311 Reborn account from inside the
+  app (the emailed code makes one if there is none), so Apple's
+  guideline 5.1.1(v) asks for deletion in the app too. Settings › City
+  Reporting now has "Delete account…", which calls the service's own
+  `DELETE /submit/api/account`. Checked against the service's code run
+  locally, where there is no Firebase; removing the sign-in record in
+  the production tenant has not been seen to work from this app.
 - **Screenshots.** The App Store screenshots show neither feature.
   This script does not touch them.
 
@@ -160,7 +162,8 @@ report to send automatically.
 
 > Changed from 2.3:
 > - **CITY REPORTING** is new: what the service is, that we run it,
->   how sign-in works, exactly what leaves the device and when, and
+>   how sign-in works and where the account can be deleted, exactly
+>   what leaves the device and when, and
 >   that a reviewer outside Alexandria will see the setup but no offer
 >   during a ride. This is new data going to a new place, so a
 >   reviewer should hear it from us.
@@ -245,11 +248,11 @@ CITY REPORTING (optional, off until set up)
 In Settings → City Reporting a rider can connect Alex311 Reborn
 (alex311-reborn.com), our own service, independent of the City,
 that files 311 requests with Alexandria, VA. Sign-in is an
-emailed code. A report (location, time, description and answers,
-plus the name, email and phone the rider entered) is sent only
-when they tap Send, or for report types they set to send
-automatically. It is offered only inside Alexandria; elsewhere
-you will see setup but no offer on a ride.
+emailed code; Sign out and Delete account are on that screen. A
+report (location, time, description and answers, plus the name,
+email and phone the rider entered) is sent only when they tap
+Send, or for types they set to send automatically. Offered only
+in Alexandria; elsewhere you see setup but no ride offer.
 
 DIAGNOSTICS
 
@@ -285,6 +288,9 @@ Series letters match commit prefixes.
   types to a city request type, answer the City's questions once, send
   with one tap or automatically, geofenced, never filed twice.
   `docs/CITY_REPORTING.md`.
+- **R2** (after the version bump; see `git log`) City reporting: Delete
+  account beside Sign out; both clear the contact details; a sign-in
+  that can't be renewed shows as signed out.
 - **T1** `4e103c5` Routes: save a ride as a route, add the other rides
   on the same path when asked, suggest a route for a new ride, Saved
   Rides › By Route, and a route page with totals, a ride-by-ride chart

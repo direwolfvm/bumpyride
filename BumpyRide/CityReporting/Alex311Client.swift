@@ -25,6 +25,13 @@ nonisolated enum Alex311Wire {
         let user: User?
     }
 
+    /// `signInRemoved` is nil when there was no sign-in record to remove,
+    /// false when there was and the service could not remove it.
+    struct AccountDeletion: Decodable, Sendable {
+        let removed: Bool
+        let signInRemoved: Bool?
+    }
+
     struct FirebaseConfig: Decodable, Sendable {
         struct Config: Decodable, Sendable {
             let apiKey: String
@@ -253,6 +260,12 @@ final class Alex311Client {
 
     func logout() async {
         _ = try? await send("POST", "submit/logout")
+    }
+
+    /// Remove the signed-in account and everything hanging off it, and its
+    /// sign-in record. The same call the service's own app and website make.
+    func deleteAccount() async throws -> Alex311Wire.AccountDeletion {
+        try decode(Alex311Wire.AccountDeletion.self, try await send("DELETE", "submit/api/account").0)
     }
 
     // MARK: - The form

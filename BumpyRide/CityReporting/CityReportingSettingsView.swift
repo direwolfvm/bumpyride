@@ -12,6 +12,11 @@ struct CityReportingSettingsView: View {
 
     @State private var connecting: ProviderID?
     @State private var editing: EditorTarget?
+    @State private var deleting: ProviderID?
+    /// A deletion in flight, so it can't be asked for twice.
+    @State private var isDeleting = false
+    /// What a deletion had to say: why it failed, or what it left undone.
+    @State private var accountNote: String?
 
     /// `sheet(item:)` wants something Identifiable; a provider isn't.
     private struct ProviderID: Identifiable { let id: String }
@@ -69,9 +74,36 @@ struct CityReportingSettingsView: View {
                                       setup: target.setup, isNew: target.isNew)
             }
         }
+        .confirmationDialog("Delete your account?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { target in
+            Button("Delete Account", role: .destructive) { delete(target.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            if let d = store.provider(target.id)?.descriptor {
+                Text("This deletes your \(d.name) account itself, for every app and browser you use it from, not only BumpyRide. Requests already filed stay with the city. It can't be undone.")
+            }
+        }
+        .alert("City Reporting", isPresented: Binding(get: { accountNote != nil }, set: { if !$0 { accountNote = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(accountNote ?? "")
+        }
         .task {
             for provider in store.providers where provider.isConnected {
                 await provider.refreshServices()
+            }
+        }
+    }
+
+    private func delete(_ providerID: String) {
+        guard let provider = store.provider(providerID), !isDeleting else { return }
+        isDeleting = true
+        Task {
+            defer { isDeleting = false }
+            do {
+                accountNote = try await store.deleteAccount(provider)
+            } catch {
+                accountNote = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
     }
@@ -100,11 +132,18 @@ struct CityReportingSettingsView: View {
                 if let account = provider.accountLabel {
                     Text("Signed in as \(account)").font(.caption).foregroundStyle(Color.secondary)
                 }
-                Button("Sign out", role: .destructive) {
-                    Task { await provider.signOut() }
+                // Borderless, so each is its own tap target inside the row.
+                HStack(spacing: 20) {
+                    Button("Sign out") {
+                        Task { await store.signOut(provider) }
+                    }
+                    Button(isDeleting ? "Deleting…" : "Delete account…", role: .destructive) {
+                        deleting = ProviderID(id: d.id)
+                    }
                 }
                 .font(.caption)
                 .buttonStyle(.borderless)
+                .disabled(isDeleting)
             }
         }
         .padding(.vertical, 2)
@@ -130,7 +169,7 @@ struct CityReportingSettingsView: View {
             Text("Your contact details")
         } footer: {
             Text(store.contact.isComplete
-                 ? "Sent with each report, because the city asks who is reporting. Kept in this phone's Keychain; BumpyRide's own servers never see them."
+                 ? "Sent with each report, because the city asks who is reporting. Kept in this phone's Keychain until you sign out; BumpyRide's own servers never see them."
                  : "The city asks who is reporting. All four are needed before a report can be sent.")
         }
     }

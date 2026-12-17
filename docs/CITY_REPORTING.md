@@ -117,10 +117,46 @@ a "registry" is.
   the held → "Send anyway" path.
 - **Screens** rendered in the simulator with the real form.
 
+## Leaving (v3.0 R2)
+
+Under the service's name in Settings › City Reporting:
+
+- **Sign out** ends the session at the service and removes the session,
+  the renewal token and the signed-in email from the Keychain. With the
+  last sign-in go the **contact details** (name, email, phone): signed
+  out must not leave them for whoever signs in next. Setups and the list
+  of reports stay, so signing back in picks up where it was.
+- **Delete account…** deletes the account at the service
+  (`DELETE /submit/api/account`, the call its own app and website make),
+  then does what Sign out does. The app can create that account (an
+  emailed code makes one for a new address), so App Store guideline
+  5.1.1(v) asks for this. The dialog says what the rider may not expect:
+  the account goes for every app and browser they use it from, and
+  requests already filed stay with the City. Filed reports stay listed
+  on the phone with their case numbers.
+- The service refuses to delete its **only administrator** (409); the app
+  says so and changes nothing. If the service deletes the account but
+  cannot remove the sign-in record (`sign_in_removed: false`), the rider
+  is told that part is left.
+- A sign-in that is dead and has no renewal token now shows as signed
+  out. Before, it stayed "connected" with every call failing behind it.
+
+Checked (2026-12-17) with the app's provider and store against the
+service's code from `origin/main`, run locally with test accounts, 15
+checks: sign out clears the Keychain and the contact details and the
+service stops honouring the session; delete removes the account row and
+kills the session; the only administrator is refused with nothing
+changed; the left-behind sign-in record is reported; a lapsed sign-in
+cannot delete. Then in the simulator against the same local service:
+the buttons, the dialog, a real delete of a test account, and the note.
+
 ## Not verified
 
 - **Sign-in.** The emailed-code flow and the silent renewal need a real
   email and the production Firebase tenant; neither ran here.
+- **Deleting a real account.** The local service has no Firebase, so the
+  removal of the sign-in record from the production tenant has not been
+  seen from this app. (The service's own app makes the same call.)
 - **A real filing.** Nothing was sent to the City. The first real report is
   the rider's to send.
 - **Taps.** The ride-screen offer was rendered, not tapped during a ride.

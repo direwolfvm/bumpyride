@@ -29,7 +29,9 @@ final class CityReportStore {
     var contact: CityContact {
         didSet {
             guard contact != oldValue else { return }
-            CityKeychain.write(Self.contactKey, (try? JSONEncoder().encode(contact)).flatMap { String(data: $0, encoding: .utf8) })
+            // Emptied means gone: no item left behind holding four blanks.
+            CityKeychain.write(Self.contactKey, contact == CityContact() ? nil
+                               : (try? JSONEncoder().encode(contact)).flatMap { String(data: $0, encoding: .utf8) })
         }
     }
 
@@ -60,6 +62,30 @@ final class CityReportStore {
 
     func provider(_ id: String) -> (any CityReportProvider)? {
         providers.first { $0.descriptor.id == id }
+    }
+
+    // MARK: - Leaving a service
+
+    /// Sign out of a service. With the last sign-in go the contact details:
+    /// they are the rider's name, email and phone, and "signed out" must
+    /// not leave them on the phone for whoever signs in next. Setups and
+    /// the list of reports stay, so signing back in picks up where it was.
+    func signOut(_ provider: any CityReportProvider) async {
+        await provider.signOut()
+        forgetContactIfSignedOut()
+    }
+
+    /// Delete the rider's account at a service (see the protocol). Reports
+    /// already filed stay with the city, and stay listed here with their
+    /// case numbers: they are the rider's record of what was sent.
+    func deleteAccount(_ provider: any CityReportProvider) async throws -> String? {
+        let note = try await provider.deleteAccount()
+        forgetContactIfSignedOut()
+        return note
+    }
+
+    private func forgetContactIfSignedOut() {
+        if !providers.contains(where: \.isConnected) { contact = CityContact() }
     }
 
     // MARK: - Persistence

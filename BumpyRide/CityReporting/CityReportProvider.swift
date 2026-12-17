@@ -132,6 +132,12 @@ protocol CityReportProvider: AnyObject {
     /// Finish signing in with the emailed code (or the emailed link, pasted).
     func signIn(email: String, code: String) async throws
     func signOut() async
+    /// Delete the rider's account at the service, with everything it holds
+    /// there, and sign out here. The account is the service's, not this
+    /// app's: it goes for every app and browser the rider uses it from.
+    /// Returns something to tell the rider when part of it could not be
+    /// done; nil when it is all gone.
+    func deleteAccount() async throws -> String?
     /// At launch: confirm a stored sign-in still works and refresh the form.
     func restore() async
 

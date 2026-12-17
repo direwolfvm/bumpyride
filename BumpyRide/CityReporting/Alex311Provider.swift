@@ -128,6 +128,30 @@ final class Alex311Provider: CityReportProvider {
         forget()
     }
 
+    func deleteAccount() async throws -> String? {
+        let reply: Alex311Wire.AccountDeletion
+        do {
+            reply = try await signedIn { try await client.deleteAccount() }
+        } catch CityReportError.signedOut {
+            // Deleting needs a live sign-in, and this one could not be
+            // renewed. Say what to do; "sign in again" alone reads oddly
+            // to someone trying to leave.
+            throw CityReportError.message("Your sign-in has lapsed. Connect again, then delete the account.")
+        } catch CityReportError.http(409, _) {
+            // The service's last administrator: it refuses, because nobody
+            // would be left who could let anyone in.
+            throw CityReportError.message("This account is \(descriptor.name)'s only administrator, so it can't be deleted.")
+        }
+        forget()
+        Self.log.info("alex311: account deleted")
+        // The account and what it held are gone either way. Only `false`
+        // is worth a word: a sign-in record that is still there.
+        if reply.signInRemoved == false {
+            return "Your account and what it held were deleted, but \(descriptor.name) couldn't remove its sign-in record for your email just now. Ask them to finish at \(descriptor.website.host() ?? descriptor.name)."
+        }
+        return nil
+    }
+
     private func forget() {
         client.sessionToken = nil
         CityKeychain.write(Key.session, nil)
@@ -145,7 +169,13 @@ final class Alex311Provider: CityReportProvider {
     private func renewSession() async -> Bool {
         if let renewal { return await renewal.value }
         let task = Task { [weak self] () -> Bool in
-            guard let self, let refresh = CityKeychain.read(Key.refresh) else { return false }
+            guard let self else { return false }
+            guard let refresh = CityKeychain.read(Key.refresh) else {
+                // Nothing to renew with: this is signed out, and saying
+                // "connected" would leave every call failing behind it.
+                self.forget()
+                return false
+            }
             do {
                 let tokens = try await self.firebaseAuth().refresh(refresh)
                 let session = try await self.client.createSession(idToken: tokens.idToken)
